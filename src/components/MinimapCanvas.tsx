@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { getRoadBoundsAtZ } from '../game/roadLayout';
+import { getRoadBoundsAtZ, getRoadHazardAtZ } from '../game/roadLayout';
 import {
   HIGHWAY_CONFIG,
   MapId,
@@ -17,6 +17,8 @@ export interface MinimapDataRef {
   selfId: string;
   mapId?: MapId;
   oncomingTraffic?: boolean;
+  roadSplitsEnabled?: boolean;
+  constructionZonesEnabled?: boolean;
 }
 
 interface MinimapCanvasProps {
@@ -24,9 +26,9 @@ interface MinimapCanvasProps {
 }
 
 /**
- * Tactical Highway Radar mini-map (lower-left corner).
- * Drawn onto a crisp 84x114 low-res pixel buffer scaled cleanly with nearest-neighbor filtering,
- * featuring concentric range arcs, directional chevrons, oncoming arrows, and red/blue cop alerts.
+ * Semi-transparent Tactical Highway Radar mini-map (lower-left corner).
+ * Lets the live 3D Shuto highway stay visible behind the radar while clearly showing
+ * lane counts, JCT forks, construction closures, jackknifed trucks, roadblocks, rivals & cops.
  */
 export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -42,15 +44,13 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
       w: number,
       h: number,
       fill: string,
-      outline: string = '#050811'
+      outline: string = 'rgba(5, 8, 17, 0.85)'
     ) => {
       const halfW = Math.max(2, Math.floor(w * 0.5));
       const halfH = Math.max(2, Math.floor(h * 0.5));
-      // Outline
       ctx.fillStyle = outline;
       ctx.fillRect(cx - halfW - 1, cy - halfH, halfW * 2 + 2, h + 1);
       ctx.fillRect(cx - 1, cy - halfH - 2, 2, 2);
-      // Body + pointed nose
       ctx.fillStyle = fill;
       ctx.fillRect(cx - halfW, cy - halfH + 2, halfW * 2, Math.max(2, h - 2));
       ctx.fillRect(cx - Math.max(1, halfW - 1), cy - halfH, Math.max(2, (halfW - 1) * 2), 2);
@@ -93,16 +93,17 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
       const topBarH = 11;
       ctx.imageSmoothingEnabled = false;
 
-      // Deep tactical radar backdrop
-      ctx.fillStyle = '#060b16';
+      // Clear & draw translucent tactical radar tint so highway shows cleanly behind it
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = 'rgba(6, 11, 22, 0.34)';
       ctx.fillRect(0, 0, W, H);
 
-      // Subtle tactical grid
-      ctx.fillStyle = '#0c162b';
-      for (let gx = 14; gx < W; gx += 14) {
+      // Subtle translucent tactical grid
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+      for (let gx = 16; gx < W; gx += 16) {
         ctx.fillRect(gx, topBarH, 1, H - topBarH);
       }
-      for (let gy = topBarH + 14; gy < H; gy += 14) {
+      for (let gy = topBarH + 16; gy < H; gy += 16) {
         ctx.fillRect(0, gy, W, 1);
       }
 
@@ -110,6 +111,10 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
       const playerZ = player.z;
       const activeMap: MapId = data.mapId ?? 'shuto_c1';
       const oncomingOn = Boolean(data.oncomingTraffic);
+      const hazardOpts = {
+        roadSplitsEnabled: data.roadSplitsEnabled,
+        constructionZonesEnabled: data.constructionZonesEnabled,
+      };
       const baseCurve = roadCurveOffset(playerZ, activeMap);
       const roadWpx = oncomingOn ? 42 : 52;
       const centerShiftX = oncomingOn ? 10 : 0;
@@ -128,22 +133,24 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
 
       const px = toMapX(player.x, playerZ);
       const py = playerScreenY;
+      const blinkPhase = Math.floor(now / 150) % 2 === 0;
 
-      // Concentric tactical radar rings centered on player
-      ctx.strokeStyle = '#142645';
+      // Subtle concentric radar arcs
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.16)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.arc(px, py, 24, 0, Math.PI * 2);
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(px, py, 48, 0, Math.PI * 2);
+      ctx.arc(px, py, 46, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Dynamic 3-to-5 lane curved highway ribbon (+ optional 2-lane oncoming side)
+      // Dynamic 3-to-5 lane curved highway ribbon + JCT Fork gore + Construction lane closures
       let currentLaneCount = 4;
       for (let y = topBarH; y < H; y += 2) {
         const worldZ = playerZ + (playerScreenY - y) * metersPerPx;
-        const bounds = getRoadBoundsAtZ(worldZ, activeMap);
+        const bounds = getRoadBoundsAtZ(worldZ, activeMap, hazardOpts);
+        const hazard = getRoadHazardAtZ(worldZ, activeMap, hazardOpts);
         if (Math.abs(y - py) <= 1) currentLaneCount = bounds.laneCount;
         const leftX = toMapX(bounds.leftEdgeX, worldZ);
         const rightX = toMapX(bounds.rightEdgeX, worldZ);
@@ -152,23 +159,42 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
         if (oncomingOn) {
           const oncOuterX = toMapX(-18.0, worldZ);
           const oncInnerX = toMapX(-10.8, worldZ);
-          ctx.fillStyle = '#f43f5e';
-          ctx.fillRect(oncOuterX - 2, y, Math.max(4, oncInnerX - oncOuterX) + 2, 2);
-          ctx.fillStyle = '#251324';
+          ctx.fillStyle = 'rgba(244, 63, 94, 0.65)';
+          ctx.fillRect(oncOuterX - 1, y, Math.max(4, oncInnerX - oncOuterX) + 1, 2);
+          ctx.fillStyle = 'rgba(37, 19, 36, 0.52)';
           ctx.fillRect(oncOuterX, y, Math.max(4, oncInnerX - oncOuterX), 2);
-          ctx.fillStyle = '#f59e0b';
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.72)';
           ctx.fillRect(oncInnerX, y, Math.max(2, leftX - oncInnerX), 2);
         }
 
-        ctx.fillStyle = bounds.isNarrowing ? '#f59e0b' : '#38bdf8';
+        ctx.fillStyle = bounds.isNarrowing
+          ? 'rgba(245, 158, 11, 0.78)'
+          : 'rgba(56, 189, 248, 0.68)';
         ctx.fillRect(leftX - (oncomingOn ? 0 : 1), y, curWidth + (oncomingOn ? 1 : 2), 2);
 
-        ctx.fillStyle = '#1b263b';
+        ctx.fillStyle = 'rgba(20, 32, 54, 0.54)';
         ctx.fillRect(leftX, y, curWidth, 2);
+
+        // Draw JCT Fork concrete center gore split
+        if (hazard.fork?.active && hazard.fork.dividerRightX > 0.35) {
+          const goreL = toMapX(hazard.fork.dividerLeftX, worldZ);
+          const goreR = toMapX(hazard.fork.dividerRightX, worldZ);
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.85)';
+          ctx.fillRect(goreL, y, Math.max(2, goreR - goreL), 2);
+        }
+
+        // Draw Dynamic Construction closed lane strip
+        if (hazard.construction?.active) {
+          const cL = toMapX(hazard.construction.blockedMinX, worldZ);
+          const cR = toMapX(hazard.construction.blockedMaxX, worldZ);
+          const stripe = ((y + (blinkPhase ? 2 : 0)) >> 2) % 2 === 0;
+          ctx.fillStyle = stripe ? 'rgba(249, 115, 22, 0.82)' : 'rgba(24, 18, 14, 0.65)';
+          ctx.fillRect(cL, y, Math.max(3, cR - cL), 2);
+        }
 
         const dashPhase = Math.floor(((worldZ % 16) + 16) % 16);
         if (dashPhase < 8) {
-          ctx.fillStyle = '#526582';
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.46)';
           for (let l = 1; l <= 4; l++) {
             const dividerWorldX = laneToX(l) - HIGHWAY_CONFIG.LANE_WIDTH * 0.5;
             if (dividerWorldX > bounds.leftEdgeX + 0.6 && dividerWorldX < bounds.rightEdgeX - 0.6) {
@@ -177,15 +203,13 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
             }
           }
           if (oncomingOn) {
-            ctx.fillStyle = '#fda4af';
+            ctx.fillStyle = 'rgba(253, 164, 175, 0.6)';
             ctx.fillRect(toMapX(-14.4, worldZ), y, 1, 2);
           }
         }
       }
 
-      const blinkPhase = Math.floor(now / 150) % 2 === 0;
-
-      // Draw NPC vehicles with directional chevrons & crash/oncoming markers
+      // Draw NPC vehicles (with special markers for jackknifed tunnel trucks & police roadblocks!)
       for (let i = 0; i < data.npcs.length; i++) {
         const npc = data.npcs[i];
         const my = toMapY(npc.z);
@@ -201,10 +225,23 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
                 : 5;
 
         const isCrashing = (npc.crashSpinTimer ?? 0) > 0.05;
-        if (npc.isOncoming) {
+        if (npc.tunnelJackknife) {
+          // Jackknifed tunnel truck blocking lanes: wide amber/red hazard bar
+          ctx.fillStyle = '#050811';
+          ctx.fillRect(mx - 8, my - 3, 16, 6);
+          ctx.fillStyle = blinkPhase ? '#fbbf24' : '#ef4444';
+          ctx.fillRect(mx - 7, my - 2, 14, 4);
+        } else if (npc.isRoadblock) {
+          // Rolling police roadblock cruiser
+          ctx.fillStyle = '#050811';
+          ctx.fillRect(mx - 6, my - 3, 12, 6);
+          ctx.fillStyle = blinkPhase ? '#38bdf8' : '#ef4444';
+          ctx.fillRect(mx - 5, my - 2, 5, 4);
+          ctx.fillStyle = blinkPhase ? '#ef4444' : '#38bdf8';
+          ctx.fillRect(mx, my - 2, 5, 4);
+        } else if (npc.isOncoming) {
           drawChevronDown(ctx, mx, my, 4, h, '#f8fafc', '#f43f5e');
         } else if (isCrashing) {
-          // Spinning / wrecked vehicle flashes amber diamond
           ctx.fillStyle = '#050811';
           ctx.fillRect(mx - 4, my - 4, 8, 8);
           ctx.fillStyle = blinkPhase ? '#fbbf24' : '#f97316';
@@ -212,7 +249,7 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
           ctx.fillRect(mx - 2, my - 3, 4, 6);
         } else {
           const fill = npc.isBraking ? '#ff5252' : '#e11d48';
-          drawChevronUp(ctx, mx, my, 4, h, fill, '#050811');
+          drawChevronUp(ctx, mx, my, 4, h, fill, 'rgba(5, 8, 17, 0.85)');
         }
       }
 
@@ -222,7 +259,7 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
 
       for (let i = 0; i < data.remoteRacers.length; i++) {
         const r = data.remoteRacers[i];
-        if (r.id === data.selfId) continue;
+        if (r.id === data.selfId || r.bustedOut) continue;
 
         const isCop = r.role === 'cop';
         const dz = r.z - playerZ;
@@ -236,7 +273,6 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
         const mx = toMapX(r.x, r.z);
 
         if (isCop) {
-          // Expanding radar alert ring around police interceptor
           const pulseR = 6 + ((now / 70) % 7);
           ctx.strokeStyle = blinkPhase ? 'rgba(56, 189, 248, 0.85)' : 'rgba(239, 68, 68, 0.85)';
           ctx.lineWidth = 1;
@@ -244,7 +280,6 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
           ctx.arc(mx, my, pulseR, 0, Math.PI * 2);
           ctx.stroke();
 
-          // White/navy cruiser body + alternating Red & Blue strobe roof pips
           drawChevronUp(ctx, mx, my, 6, 7, '#f8fafc', '#0b162a');
           ctx.fillStyle = blinkPhase ? '#ef4444' : '#38bdf8';
           ctx.fillRect(mx - 2, my - 1, 2, 2);
@@ -255,8 +290,8 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
         }
       }
 
-      // Draw Player Chevron Arrow (bright cyan/blue with white spine)
-      ctx.fillStyle = '#05070d';
+      // Draw Player Chevron Arrow
+      ctx.fillStyle = 'rgba(5, 7, 13, 0.9)';
       ctx.fillRect(px - 4, py - 5, 8, 10);
       ctx.fillStyle = '#38bdf8';
       ctx.fillRect(px - 3, py - 2, 6, 6);
@@ -264,11 +299,19 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
       ctx.fillStyle = '#e0f2fe';
       ctx.fillRect(px - 1, py - 5, 2, 5);
 
-      // Tactical Header Strip + Cop Proximity Alert Bar
+      // Translucent Tactical Header Strip + Cop Proximity Alert Bar
       const copAlert = copNearAhead || copNearBehind;
-      ctx.fillStyle = copAlert ? (blinkPhase ? '#2b0b16' : '#0b1c3a') : '#081224';
+      ctx.fillStyle = copAlert
+        ? blinkPhase
+          ? 'rgba(69, 10, 26, 0.72)'
+          : 'rgba(11, 28, 58, 0.72)'
+        : 'rgba(8, 18, 36, 0.56)';
       ctx.fillRect(0, 0, W, topBarH);
-      ctx.fillStyle = copAlert ? (blinkPhase ? '#ef4444' : '#38bdf8') : '#1e3a5f';
+      ctx.fillStyle = copAlert
+        ? blinkPhase
+          ? '#ef4444'
+          : '#38bdf8'
+        : 'rgba(56, 189, 248, 0.45)';
       ctx.fillRect(0, topBarH - 1, W, 1);
 
       ctx.font = 'bold 7px monospace';
@@ -281,10 +324,9 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
         ctx.fillText('RADAR', 3, 8);
       }
       ctx.textAlign = 'right';
-      ctx.fillStyle = copAlert ? '#fde047' : '#94a3b8';
+      ctx.fillStyle = copAlert ? '#fde047' : '#cbd5e1';
       ctx.fillText(`${currentLaneCount}L`, W - 3, 8);
 
-      // Edge strobe strips when a Cop is closing in ahead or behind
       if (copNearAhead) {
         ctx.fillStyle = blinkPhase ? '#ef4444' : '#38bdf8';
         ctx.fillRect(0, topBarH, W, 2);
@@ -301,7 +343,7 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
 
   return (
     <div
-      className="pixel-panel p-1 select-none"
+      className="p-0.5 select-none bg-[#060b16]/32 border border-cyan-400/35"
       aria-label="Tactical Highway Radar Mini-map"
       data-testid="highway-minimap"
     >
@@ -309,7 +351,7 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
         ref={canvasRef}
         width={84}
         height={114}
-        className="pixel-canvas block w-[132px] h-[178px] sm:w-[152px] sm:h-[204px]"
+        className="pixel-canvas block w-[124px] h-[168px] sm:w-[140px] sm:h-[188px]"
       />
     </div>
   );

@@ -15,7 +15,7 @@ export class SoundEngine {
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
 
-  // Authentic Multi-Cylinder Combustion Engine Synth (waveshaped firing pulses + exhaust cabinet + intake bark)
+  // Authentic Multi-Cylinder Combustion Engine Synth (cylinder-order harmonic stack + muffler resonator + intake growl + turbo spool)
   private engineSubOsc: OscillatorNode | null = null;
   private engineMainOsc: OscillatorNode | null = null;
   private engineHarmOsc: OscillatorNode | null = null;
@@ -26,6 +26,8 @@ export class SoundEngine {
   private engineLpf2: BiquadFilterNode | null = null;
   private engineIntakeBpf: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
+  private turboAirFilter: BiquadFilterNode | null = null;
+  private turboAirGain: GainNode | null = null;
 
   // Authentic Pressurized NOS Afterburner & Exhaust Thrust (ZERO siren tones!)
   private nosSubOsc: OscillatorNode | null = null;
@@ -113,98 +115,115 @@ export class SoundEngine {
       this.whiteNoiseBuffer = whiteBuf;
       this.pinkNoiseBuffer = pinkBuf;
 
-      // 1. AUTHENTIC INTERNAL COMBUSTION ENGINE SYNTH
-      // Soft-clipping tube/exhaust saturation curve gives real cylinder firing growl instead of electric hum!
+      // 1. REALISTIC MULTI-HARMONIC COMBUSTION ENGINE SYNTH
+      // Asymmetric warm tube saturation (even + odd harmonics like a real exhaust manifold, zero harsh square buzz!)
       const shaper = ctx.createWaveShaper();
-      const curve = new Float32Array(256);
-      for (let i = 0; i < 256; i++) {
-        const x = (i * 2) / 256 - 1;
-        curve[i] = Math.tanh(x * 2.65);
+      const curve = new Float32Array(512);
+      for (let i = 0; i < 512; i++) {
+        const x = (i * 2) / 512 - 1;
+        curve[i] = Math.tanh(x * 1.95 + 0.16 * x * x);
       }
       shaper.curve = curve;
-      shaper.oversample = '2x';
+      shaper.oversample = '4x';
 
-      // Crankshaft / cylinder firing-order amplitude modulation (real combustion chug!)
+      // Smooth cylinder firing-order amplitude modulation (real mechanical exhaust throb)
       const pulseModGain = ctx.createGain();
-      pulseModGain.gain.value = 0.86;
+      pulseModGain.gain.value = 0.88;
       const pulseLfo = ctx.createOscillator();
-      pulseLfo.type = 'sawtooth';
-      pulseLfo.frequency.value = 26;
+      pulseLfo.type = 'triangle';
+      pulseLfo.frequency.value = 24;
       const pulseDepth = ctx.createGain();
-      pulseDepth.gain.value = 0.22;
+      pulseDepth.gain.value = 0.16;
       pulseLfo.connect(pulseDepth);
       pulseDepth.connect(pulseModGain.gain);
 
-      // Exhaust cabinet lowpass + resonant intake throat bandpass
+      // Dual-stage warm muffler cabinet lowpass + intake resonant throat bandpass
       const lpf1 = ctx.createBiquadFilter();
       lpf1.type = 'lowpass';
-      lpf1.frequency.value = 460;
-      lpf1.Q.value = 1.15;
+      lpf1.frequency.value = 390;
+      lpf1.Q.value = 0.95;
 
       const lpf2 = ctx.createBiquadFilter();
       lpf2.type = 'lowpass';
-      lpf2.frequency.value = 920;
-      lpf2.Q.value = 0.7;
+      lpf2.frequency.value = 780;
+      lpf2.Q.value = 0.65;
 
       const intakeBpf = ctx.createBiquadFilter();
       intakeBpf.type = 'bandpass';
-      intakeBpf.frequency.value = 640;
-      intakeBpf.Q.value = 1.6;
+      intakeBpf.frequency.value = 560;
+      intakeBpf.Q.value = 1.45;
       const intakeMix = ctx.createGain();
-      intakeMix.gain.value = 0.34;
+      intakeMix.gain.value = 0.28;
 
-      // Deep exhaust chest punch around 110 Hz
+      // Deep exhaust chest warmth around 95 Hz
       const bodyBoost = ctx.createBiquadFilter();
       bodyBoost.type = 'peaking';
-      bodyBoost.frequency.value = 112;
-      bodyBoost.Q.value = 1.0;
-      bodyBoost.gain.value = 6.0;
+      bodyBoost.frequency.value = 96;
+      bodyBoost.Q.value = 0.9;
+      bodyBoost.gain.value = 7.2;
 
       const engineGain = ctx.createGain();
       engineGain.gain.value = 0.0;
 
-      // Sub-harmonic exhaust rumble (Sawtooth — rich bass harmonics, never pure EV sine!)
+      // Sub-harmonic exhaust rumble (Triangle — rich clean bass foundation without fizz)
       const subOsc = ctx.createOscillator();
-      subOsc.type = 'sawtooth';
-      subOsc.frequency.value = 36;
+      subOsc.type = 'triangle';
+      subOsc.frequency.value = 34;
       const subMix = ctx.createGain();
-      subMix.gain.value = 0.48;
+      subMix.gain.value = 0.56;
 
-      // Primary cylinder firing wave (Sawtooth)
+      // Primary firing order wave (Sawtooth)
       const mainOsc = ctx.createOscillator();
       mainOsc.type = 'sawtooth';
-      mainOsc.frequency.value = 72;
+      mainOsc.frequency.value = 68;
       const mainMix = ctx.createGain();
-      mainMix.gain.value = 0.44;
+      mainMix.gain.value = 0.36;
 
-      // Detuned twin bank / firing-order harmonic (Sawtooth)
+      // Secondary engine-order harmonic (Triangle for smooth musical upper bark)
       const harmOsc = ctx.createOscillator();
-      harmOsc.type = 'sawtooth';
-      harmOsc.frequency.value = 108.4;
+      harmOsc.type = 'triangle';
+      harmOsc.frequency.value = 102;
       const harmMix = ctx.createGain();
-      harmMix.gain.value = 0.28;
+      harmMix.gain.value = 0.32;
 
-      // Mechanical valve/camshaft rasp (Square low-mixed)
+      // Subtle detuned manifold bank chorus (Sawtooth low-mixed — eliminates synthetic static beep!)
       const gritOsc = ctx.createOscillator();
-      gritOsc.type = 'square';
-      gritOsc.frequency.value = 71.2;
+      gritOsc.type = 'sawtooth';
+      gritOsc.frequency.value = 67.3;
       const gritMix = ctx.createGain();
-      gritMix.gain.value = 0.16;
+      gritMix.gain.value = 0.14;
 
-      // Combustion exhaust noise floor (adds realistic hot-gas airflow texture through muffler!)
+      // Hot-gas muffler airflow texture
       const exhNoise = ctx.createBufferSource();
       exhNoise.buffer = pinkBuf;
       exhNoise.loop = true;
       const exhNoiseFilter = ctx.createBiquadFilter();
       exhNoiseFilter.type = 'bandpass';
-      exhNoiseFilter.frequency.value = 260;
-      exhNoiseFilter.Q.value = 0.9;
+      exhNoiseFilter.frequency.value = 210;
+      exhNoiseFilter.Q.value = 0.85;
       const exhNoiseMix = ctx.createGain();
-      exhNoiseMix.gain.value = 0.18;
+      exhNoiseMix.gain.value = 0.22;
       exhNoise.connect(exhNoiseFilter);
       exhNoiseFilter.connect(exhNoiseMix);
       exhNoiseMix.connect(pulseModGain);
       exhNoise.start();
+
+      // Warm Turbocharger Intake Induction Rush (broadband low-mid airflow — ZERO high-pitched siren whine!)
+      const turboAirSrc = ctx.createBufferSource();
+      turboAirSrc.buffer = pinkBuf;
+      turboAirSrc.loop = true;
+      const turboAirFilter = ctx.createBiquadFilter();
+      turboAirFilter.type = 'bandpass';
+      turboAirFilter.frequency.value = 540;
+      turboAirFilter.Q.value = 1.15;
+      const turboAirGain = ctx.createGain();
+      turboAirGain.gain.value = 0.0;
+      turboAirSrc.connect(turboAirFilter);
+      turboAirFilter.connect(turboAirGain);
+      turboAirGain.connect(sfxGain);
+      turboAirSrc.start();
+      this.turboAirFilter = turboAirFilter;
+      this.turboAirGain = turboAirGain;
 
       subOsc.connect(subMix);
       mainOsc.connect(mainMix);
@@ -514,6 +533,7 @@ export class SoundEngine {
       this.nosSubGain?.gain.setTargetAtTime(0, now, 0.08);
       this.nosAirGain?.gain.setTargetAtTime(0, now, 0.08);
       this.nosRoarGain?.gain.setTargetAtTime(0, now, 0.08);
+      this.turboAirGain?.gain.setTargetAtTime(0, now, 0.08);
       this.tireScreechGain?.gain.setTargetAtTime(0, now, 0.06);
       this.sirenGain?.gain.setTargetAtTime(0, now, 0.08);
     }
@@ -530,6 +550,8 @@ export class SoundEngine {
       inOverdrive?: boolean;
       isCockpit?: boolean;
       tireSlip?: number;
+      turboBoostPsi?: number;
+      isDrafting?: boolean;
     }
   ): void {
     if (
@@ -550,74 +572,87 @@ export class SoundEngine {
     this.currentSpeedRatio = Math.max(0, Math.min(1, (speedKmh - 120) / 180));
     this.inOverdrive = Boolean(options?.inOverdrive);
 
-    // Authentic per-engine firing character & exhaust timbre (real combustion, zero EV whine!)
+    // Authentic per-engine firing character & exhaust timbre (warm mechanical harmonics, zero harsh drone!)
     let pitchScale = 1.0;
     let harmonicRatio = 1.5; // Inline-6 smooth firing 5th
     let pulseDiv = 3.0; // Firing-order roughness
     if (preset.engineType === 'rotary_13b') {
-      pitchScale = 1.28; // Raspy 13B twin-rotor buzz
-      harmonicRatio = 1.75;
+      pitchScale = 1.24; // High-revving 13B twin-rotor sing
+      harmonicRatio = 2.0;
       pulseDiv = 2.0;
     } else if (preset.engineType === 'vtec_v6') {
-      pitchScale = rpm > 6.2 ? 1.24 : 1.02; // Crisp VTEC cam lobe switchover!
-      harmonicRatio = rpm > 6.2 ? 1.5 : 1.333;
+      pitchScale = rpm > 6.1 ? 1.22 : 1.00; // Crisp VTEC cam lobe switchover!
+      harmonicRatio = rpm > 6.1 ? 1.5 : 1.333;
       pulseDiv = 3.0;
     } else if (preset.engineType === '4age_i4') {
-      pitchScale = 1.08;
+      pitchScale = 1.06;
       harmonicRatio = 2.0;
       pulseDiv = 2.0;
     } else if (preset.engineType === '4g63_turbo') {
-      pitchScale = 0.88; // Deep rally 4G63 burble
+      pitchScale = 0.86; // Deep rally 4G63 burble
       harmonicRatio = 1.333;
       pulseDiv = 2.0;
     } else if (preset.engineType === '2jz_i6') {
-      pitchScale = 0.90; // Deep muscular 2JZ-GTE inline-6 growl
+      pitchScale = 0.88; // Deep muscular 2JZ-GTE inline-6 growl
       harmonicRatio = 1.5;
       pulseDiv = 3.0;
     } else if (preset.engineType === 'f40_v8') {
-      pitchScale = rpm > 6.0 ? 1.22 : 1.12; // Flat-plane twin-turbo V8 snarl
+      pitchScale = rpm > 5.8 ? 1.18 : 1.08; // Flat-plane twin-turbo V8 exotic wail
       harmonicRatio = 1.5;
       pulseDiv = 2.0;
     }
 
-    // Combustion fundamental (32 Hz deep idle -> 142 Hz screaming redline)
-    const baseFreq = (32 + rpm * 11.4 + (isBoosting ? 12 : 0)) * pitchScale;
+    // Combustion fundamental (30 Hz deep warm idle -> 136 Hz singing redline)
+    const baseFreq = (30 + rpm * 10.6 + (isBoosting ? 10 : 0)) * pitchScale;
     this.engineSubOsc.frequency.setTargetAtTime(baseFreq * 0.5, now, 0.04);
     this.engineMainOsc.frequency.setTargetAtTime(baseFreq, now, 0.035);
     this.engineHarmOsc.frequency.setTargetAtTime(baseFreq * harmonicRatio, now, 0.035);
-    this.engineGritOsc.frequency.setTargetAtTime(baseFreq * 0.992, now, 0.035);
+    this.engineGritOsc.frequency.setTargetAtTime(baseFreq * 1.006, now, 0.035);
 
-    // Cylinder firing-order pulse modulation gives unmistakable internal-combustion chug!
+    // Cylinder firing-order pulse modulation gives unmistakable internal-combustion throb
     if (this.enginePulseLfo && this.enginePulseDepth) {
-      this.enginePulseLfo.frequency.setTargetAtTime(Math.max(12, baseFreq / pulseDiv), now, 0.04);
-      this.enginePulseDepth.gain.setTargetAtTime(isBoosting ? 0.28 : 0.20 + Math.max(0, (4.5 - rpm) * 0.03), now, 0.05);
+      this.enginePulseLfo.frequency.setTargetAtTime(Math.max(10, baseFreq / pulseDiv), now, 0.04);
+      this.enginePulseDepth.gain.setTargetAtTime(isBoosting ? 0.19 : 0.14 + Math.max(0, (4.2 - rpm) * 0.025), now, 0.05);
     }
 
-    // Open exhaust + intake bark dynamically with RPM & throttle load
-    const cabinDamp = options?.isCockpit ? 0.78 : 1.0;
-    const cutoff = (280 + rpm * 88 + (isBoosting ? 260 : 0)) * cabinDamp;
+    // Warm muffler & intake bark opening smoothly with RPM & turbo load
+    const cabinDamp = options?.isCockpit ? 0.72 : 1.0;
+    const psi = Math.max(0, options?.turboBoostPsi ?? (isBoosting ? 18 : 6));
+    const cutoff = (240 + rpm * 74 + psi * 8.5 + (isBoosting ? 180 : 0)) * cabinDamp;
     this.engineLpf1.frequency.setTargetAtTime(cutoff, now, 0.045);
-    this.engineLpf2.frequency.setTargetAtTime(cutoff * 1.65, now, 0.045);
+    this.engineLpf2.frequency.setTargetAtTime(cutoff * 1.55, now, 0.045);
     if (this.engineIntakeBpf) {
-      this.engineIntakeBpf.frequency.setTargetAtTime((420 + rpm * 118 + (isBoosting ? 240 : 0)) * cabinDamp, now, 0.05);
+      this.engineIntakeBpf.frequency.setTargetAtTime((360 + rpm * 108 + psi * 11) * cabinDamp, now, 0.05);
     }
 
-    // Pressurized NOS Afterburner: Deep Exhaust Rumble + Broadband Airflow Rush (ZERO SIREN PITCH SWEEP!)
+    // Warm Turbocharger Intake Air-Rush tied to live boost PSI (low-mid broadband, zero high-pitched whine!)
+    if (this.turboAirFilter && this.turboAirGain) {
+      const spoolNorm = Math.max(0, Math.min(1, (psi - 5) / 18));
+      this.turboAirFilter.frequency.setTargetAtTime(520 + spoolNorm * 360, now, 0.07);
+      this.turboAirGain.gain.setTargetAtTime(
+        this.drivingActive ? spoolNorm * (options?.isCockpit ? 0.022 : 0.036) : 0,
+        now,
+        0.08
+      );
+    }
+
+    // Pressurized NOS Afterburner: Deep Exhaust Rumble + Low-Mid Broadband Airflow Rush (ZERO high pitch!)
     if (this.nosSubOsc && this.nosSubGain && this.nosAirGain && this.nosAirFilter && this.nosRoarFilter && this.nosRoarGain) {
       const boostActive = this.drivingActive && isBoosting;
-      this.nosSubOsc.frequency.setTargetAtTime(boostActive ? 54 + this.currentSpeedRatio * 22 : 44, now, 0.08);
-      this.nosSubGain.gain.setTargetAtTime(boostActive ? 0.26 : 0.0, now, 0.05);
-      this.nosAirFilter.frequency.setTargetAtTime(boostActive ? 420 + this.currentSpeedRatio * 540 : 220, now, 0.08);
-      this.nosAirGain.gain.setTargetAtTime(boostActive ? 0.24 : 0.0, now, 0.05);
-      this.nosRoarFilter.frequency.setTargetAtTime(boostActive ? 290 + this.currentSpeedRatio * 180 : 140, now, 0.08);
-      this.nosRoarGain.gain.setTargetAtTime(boostActive ? 0.30 : 0.0, now, 0.05);
+      this.nosSubOsc.frequency.setTargetAtTime(boostActive ? 48 + this.currentSpeedRatio * 14 : 40, now, 0.08);
+      this.nosSubGain.gain.setTargetAtTime(boostActive ? 0.25 : 0.0, now, 0.05);
+      this.nosAirFilter.frequency.setTargetAtTime(boostActive ? 280 + this.currentSpeedRatio * 200 : 180, now, 0.08);
+      this.nosAirGain.gain.setTargetAtTime(boostActive ? 0.18 : 0.0, now, 0.05);
+      this.nosRoarFilter.frequency.setTargetAtTime(boostActive ? 200 + this.currentSpeedRatio * 110 : 130, now, 0.08);
+      this.nosRoarGain.gain.setTargetAtTime(boostActive ? 0.28 : 0.0, now, 0.05);
     }
 
     if (isBoosting && !this.lastBoostState && this.drivingActive) {
       this.playNosIgnition();
     } else if (!isBoosting && this.lastBoostState && this.drivingActive) {
-      // Crisp JDM turbo wastegate BOV flutter ("stu-tu-tu") when lifting off boost!
+      // Crisp JDM turbo wastegate BOV flutter + anti-lag crackle when lifting off boost!
       this.playTurboFlutter();
+      this.playAntiLagPop(true);
     }
     this.lastBoostState = isBoosting;
 
@@ -649,6 +684,71 @@ export class SoundEngine {
     }
   }
 
+  /** Authentic JDM exhaust anti-lag pop & crackle cluster on throttle lift / high-RPM shifts! */
+  public playAntiLagPop(heavy = false): void {
+    if (!this.ctx || !this.sfxGain || !this.whiteNoiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const pops = heavy ? 3 : 2;
+    for (let i = 0; i < pops; i++) {
+      const t = now + i * (0.055 + Math.random() * 0.035);
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.whiteNoiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(heavy ? 320 + Math.random() * 190 : 420 + Math.random() * 220, t);
+      bp.Q.value = 1.6;
+      const g = this.ctx.createGain();
+      const peak = (heavy ? 0.34 : 0.22) * (1 - i * 0.22);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(peak, t + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.068);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.sfxGain);
+      src.start(t);
+      src.stop(t + 0.075);
+    }
+  }
+
+  /** Cop Siren EMP discharge wave (electric downward pulse + high-voltage crack) */
+  public playEmpBlast(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(680, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.42);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1800, now);
+    lp.frequency.exponentialRampToValueAtTime(160, now + 0.42);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.32, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.48);
+  }
+
+  /** Cop Pit Ram Burst turbine surge */
+  public playPitRamBurst(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(110, now);
+    osc.frequency.exponentialRampToValueAtTime(290, now + 0.22);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.28, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.30);
+  }
+
   /** Punchy Pressurized NOS Ignition: deep exhaust boom + pressurized gas burst (ZERO siren sweep!) */
   public playNosIgnition(): void {
     if (!this.ctx || !this.sfxGain || this.muted) return;
@@ -672,17 +772,17 @@ export class SoundEngine {
     sub.start(now);
     sub.stop(now + 0.28);
 
-    // Pressurized nitrous purge valve burst (broadband filtered hiss — sounds like real N2O injection!)
+    // Pressurized nitrous purge valve burst (warm low-mid filtered rush — zero piercing screech!)
     if (this.pinkNoiseBuffer) {
       const hiss = this.ctx.createBufferSource();
       hiss.buffer = this.pinkNoiseBuffer;
       const hf = this.ctx.createBiquadFilter();
       hf.type = 'bandpass';
-      hf.frequency.setValueAtTime(1100, now);
-      hf.frequency.exponentialRampToValueAtTime(420, now + 0.26);
-      hf.Q.value = 0.85;
+      hf.frequency.setValueAtTime(640, now);
+      hf.frequency.exponentialRampToValueAtTime(260, now + 0.26);
+      hf.Q.value = 0.75;
       const hg = this.ctx.createGain();
-      hg.gain.setValueAtTime(0.28, now);
+      hg.gain.setValueAtTime(0.24, now);
       hg.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
       hiss.connect(hf);
       hf.connect(hg);
@@ -703,10 +803,10 @@ export class SoundEngine {
       src.buffer = this.pinkNoiseBuffer;
       const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(1650 - idx * 240, now + offset);
-      bp.Q.value = 3.2;
+      bp.frequency.setValueAtTime(980 - idx * 140, now + offset);
+      bp.Q.value = 2.0;
       const g = this.ctx.createGain();
-      const amp = 0.11 * Math.pow(0.68, idx);
+      const amp = 0.095 * Math.pow(0.68, idx);
       g.gain.setValueAtTime(0.001, now + offset);
       g.gain.linearRampToValueAtTime(amp, now + offset + 0.012);
       g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.048);
@@ -807,10 +907,10 @@ export class SoundEngine {
         src.buffer = this.pinkNoiseBuffer;
         const f = this.ctx.createBiquadFilter();
         f.type = 'bandpass';
-        f.frequency.value = 2100 - pulse * 320;
-        f.Q.value = 3.2;
+        f.frequency.value = 1120 - pulse * 170;
+        f.Q.value = 2.0;
         const g = this.ctx.createGain();
-        g.gain.setValueAtTime(0.095 - pulse * 0.022, t);
+        g.gain.setValueAtTime(0.08 - pulse * 0.018, t);
         g.gain.exponentialRampToValueAtTime(0.001, t + 0.042);
         src.connect(f);
         f.connect(g);

@@ -15,7 +15,7 @@ import {
   resolveGlbKeyForCar,
   tryCreateGlbCarInstanceSync,
 } from './glbCarLoader';
-import { createCarGroundGlowTexture } from './pixelTextures';
+import { createCarGroundGlowTexture, createFullCarUnderglowTexture } from './pixelTextures';
 import {
   NPC_DIMENSIONS,
   PLAYER_CAR_PRESETS,
@@ -549,14 +549,75 @@ function addFourWheels(
   return { spinPivots, frontSteerPivots };
 }
 
-function addGroundGlow(parent: THREE.Group, width: number, length: number): void {
+function addGroundGlow(parent: THREE.Group, width: number, length: number, shadowOnly = false): void {
   const plane = new THREE.Mesh(
-    new THREE.PlaneGeometry(width * 1.48, length * 1.65),
-    getGroundGlowMaterial('#ff182c', false)
+    new THREE.PlaneGeometry(width * 1.42, length * 1.42),
+    getGroundGlowMaterial(shadowOnly ? '#000000' : '#ff182c', false)
   );
   plane.rotation.x = -Math.PI / 2;
-  plane.position.set(0, 0.03, length * 0.28);
+  plane.position.set(0, 0.025, shadowOnly ? 0 : length * 0.08);
   parent.add(plane);
+}
+
+const fullUnderglowTexCache = new Map<string, THREE.CanvasTexture>();
+function getFullUnderglowTexture(hex: string): THREE.CanvasTexture {
+  let tex = fullUnderglowTexCache.get(hex);
+  if (!tex) {
+    tex = createFullCarUnderglowTexture(hex);
+    fullUnderglowTexCache.set(hex, tex);
+  }
+  return tex;
+}
+
+function addFullCarUnderglow(
+  chassisGroup: THREE.Group,
+  bodyGroup: THREE.Group,
+  W: number,
+  L: number,
+  glowHex: string,
+  isCop: boolean
+): THREE.MeshBasicMaterial {
+  const underglowMat = new THREE.MeshBasicMaterial({
+    map: getFullUnderglowTexture(glowHex),
+    transparent: true,
+    depthWrite: false,
+    opacity: isCop ? 0.82 : 0.96,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const underglowPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(W * 2.58, L * 1.68),
+    underglowMat
+  );
+  underglowPlane.rotation.x = -Math.PI / 2;
+  underglowPlane.position.set(0, 0.038, 0);
+  chassisGroup.add(underglowPlane);
+
+  // 4 sleek underbody neon tubes tucked cleanly under the rocker sills, front splitter & rear diffuser
+  const tubeMat = new THREE.MeshBasicMaterial({
+    color: glowHex,
+    toneMapped: false,
+    transparent: true,
+    opacity: 0.85,
+  });
+  const sideLen = L * 0.52;
+  const frontRearW = W * 0.64;
+  for (const sx of [-W * 0.42, W * 0.42]) {
+    const sideTube = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.022, sideLen), tubeMat);
+    sideTube.position.set(sx, 0.13, 0);
+    bodyGroup.add(sideTube);
+  }
+  const frontTube = new THREE.Mesh(new THREE.BoxGeometry(frontRearW, 0.022, 0.028), tubeMat);
+  frontTube.position.set(0, 0.13, -L * 0.41);
+  bodyGroup.add(frontTube);
+  const rearTube = new THREE.Mesh(new THREE.BoxGeometry(frontRearW, 0.022, 0.028), tubeMat);
+  rearTube.position.set(0, 0.13, L * 0.41);
+  bodyGroup.add(rearTube);
+
+  return underglowMat;
 }
 
 function addFrontFascia(
@@ -892,71 +953,65 @@ export function buildJdmPlayerCar(
 
     const flameGroup = new THREE.Group();
     flameGroup.position.set(0, 0.28, rearZ + 0.04);
+    const isHighPowerBuild =
+      custom.tuning?.engine === 'twin_turbo' || custom.tuning?.engine === 'wangan_build';
+    const effectiveFlamePalette =
+      isHighPowerBuild && (!custom.flameColor || custom.flameColor === 'orange')
+        ? [0x7c3aed, 0x38bdf8, 0xf8fafc]
+        : flamePalette;
+
     const tailFlameMat = new THREE.MeshBasicMaterial({
-      color: flamePalette[0],
+      color: effectiveFlamePalette[0],
       transparent: true,
-      opacity: 0.84,
+      opacity: isHighPowerBuild ? 0.92 : 0.84,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
     });
     const midFlameMat = new THREE.MeshBasicMaterial({
-      color: flamePalette[1],
+      color: effectiveFlamePalette[1],
       transparent: true,
-      opacity: 0.94,
+      opacity: 0.95,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
     });
     const coreFlameMat = new THREE.MeshBasicMaterial({
-      color: flamePalette[2],
+      color: effectiveFlamePalette[2],
       transparent: true,
       opacity: 0.98,
       toneMapped: false,
     });
 
-    const coneTailGeo = new THREE.ConeGeometry(0.12, 1.04, 6);
+    const fScale = isHighPowerBuild ? 1.38 : 1.0;
+    const coneTailGeo = new THREE.ConeGeometry(0.12 * fScale, 1.08 * fScale, 6);
     coneTailGeo.rotateX(Math.PI / 2);
-    const coneMidGeo = new THREE.ConeGeometry(0.085, 0.68, 6);
+    const coneMidGeo = new THREE.ConeGeometry(0.085 * fScale, 0.72 * fScale, 6);
     coneMidGeo.rotateX(Math.PI / 2);
-    const coneCoreGeo = new THREE.ConeGeometry(0.055, 0.40, 6);
+    const coneCoreGeo = new THREE.ConeGeometry(0.055 * fScale, 0.44 * fScale, 6);
     coneCoreGeo.rotateX(Math.PI / 2);
 
     const flameXs = glbKey === 'ferrari_f40' ? [-0.14, 0, 0.14] : [-0.52, 0.52];
     for (const fx of flameXs) {
       const fTail = new THREE.Mesh(coneTailGeo, tailFlameMat);
-      fTail.position.set(fx, 0, 0.54);
+      fTail.position.set(fx, 0, 0.54 * fScale);
       flameGroup.add(fTail);
       const fMid = new THREE.Mesh(coneMidGeo, midFlameMat);
-      fMid.position.set(fx, 0, 0.34);
+      fMid.position.set(fx, 0, 0.34 * fScale);
       flameGroup.add(fMid);
       const fCore = new THREE.Mesh(coneCoreGeo, coreFlameMat);
-      fCore.position.set(fx, 0, 0.18);
+      fCore.position.set(fx, 0, 0.18 * fScale);
       flameGroup.add(fCore);
     }
     flameGroup.visible = false;
     bodyGroup.add(flameGroup);
 
-    addGroundGlow(chassisGroup, W + 0.15, L + 0.1);
+    addGroundGlow(chassisGroup, W + 0.12, L + 0.08, true);
 
     let underglowMat: THREE.MeshBasicMaterial | undefined;
     const glowHex = isCop ? '#38bdf8' : custom.underglowHex;
     if (glowHex && glowHex !== 'none') {
-      underglowMat = new THREE.MeshBasicMaterial({
-        map: createCarGroundGlowTexture(glowHex),
-        transparent: true,
-        depthWrite: false,
-        opacity: isCop ? 0.72 : 0.88,
-        blending: THREE.AdditiveBlending,
-        toneMapped: false,
-      });
-      const underglowPlane = new THREE.Mesh(
-        new THREE.PlaneGeometry(W * 1.92, L * 1.52),
-        underglowMat
-      );
-      underglowPlane.rotation.x = -Math.PI / 2;
-      underglowPlane.position.set(0, 0.04, 0.05);
-      chassisGroup.add(underglowPlane);
+      underglowMat = addFullCarUnderglow(chassisGroup, bodyGroup, W, L, glowHex, isCop);
     }
 
     let isDisposed = false;
@@ -1740,35 +1795,13 @@ export function buildJdmPlayerCar(
     custom.wheels ?? (style === 'evo' ? 'alloy_5' : 'deep_dish'),
     isShowroom
   );
-  addGroundGlow(chassisGroup, W + 0.2, L + 0.1);
+  addGroundGlow(chassisGroup, W + 0.16, L + 0.08, true);
 
-  // 7. Neon Underglow Kit (vibrant colored wet-asphalt reflection under chassis!)
+  // 7. Full-Car 360° Neon Underglow Kit (vibrant colored wet-asphalt reflection around entire chassis!)
   let underglowMat: THREE.MeshBasicMaterial | undefined;
   const glowHex = isCop ? '#38bdf8' : custom.underglowHex;
   if (glowHex && glowHex !== 'none') {
-    underglowMat = new THREE.MeshBasicMaterial({
-      map: createCarGroundGlowTexture(glowHex),
-      transparent: true,
-      depthWrite: false,
-      opacity: isCop ? 0.72 : 0.88,
-      blending: THREE.AdditiveBlending,
-      toneMapped: false,
-    });
-    const underglowPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(W * 1.95, L * 1.55),
-      underglowMat
-    );
-    underglowPlane.rotation.x = -Math.PI / 2;
-    underglowPlane.position.set(0, 0.045, 0.05);
-    chassisGroup.add(underglowPlane);
-
-    // Subtle side neon LED tube under skirts
-    const tubeMat = new THREE.MeshBasicMaterial({ color: glowHex, toneMapped: false });
-    for (const sx of [-W * 0.49, W * 0.49]) {
-      const tube = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.025, L * 0.56), tubeMat);
-      tube.position.set(sx, 0.18, 0);
-      bodyGroup.add(tube);
-    }
+    underglowMat = addFullCarUnderglow(chassisGroup, bodyGroup, W, L, glowHex, isCop);
   }
 
   let ghostActive = false;

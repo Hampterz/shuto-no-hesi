@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveGlbKeyForCar, validateGlbBuffer } from './glbCarLoader';
+import * as THREE from 'three';
+import {
+  GLB_MODEL_SPECS,
+  bakeStaticSkinnedMeshes,
+  computeNormalizedCarAnchor,
+  resolveGlbKeyForCar,
+  validateGlbBuffer,
+} from './glbCarLoader';
 import {
   applyCollisionImpact,
   computeFlowTier,
@@ -14,7 +21,22 @@ import {
   stepPlayerPhysics,
   updateProximityMultiplier,
 } from './physics';
-import { getRoadBoundsAtZ, getSafeLaneRangeAtZ } from './roadLayout';
+import {
+  clampCarOutsideRoadHazards,
+  getRoadBoundsAtZ,
+  getRoadHazardAtZ,
+  getSafeLaneRangeAtZ,
+  isLaneBlockedByRoadHazard,
+} from './roadLayout';
+import {
+  PVP_COP_HEADSTART_SEC,
+  REAR_COP_FORMATION,
+  buildRoadblockNpcs,
+  computeAiCopPursuitCommand,
+  computeCopRamHpDamage,
+  computeEscalatingHeatLevel,
+  stepRobberPursuitHp,
+} from './pursuit';
 import { SCORING_CONSTANTS, createInitialScoringState, evaluateTrafficScoring } from './scoring';
 import { computeCarPerformance, createDefaultTuning } from './tuning';
 import {
@@ -312,12 +334,13 @@ test('traffic AI signals blinkers BEFORE merging and yields when player flashes 
     );
   }
 
-  // Test High-Beam Yield: slow car directly ahead in lane 2 blinks FIRST, then smoothly merges aside!
+  // Test High-Beam Yield: cooperative car within 44m headlight cone blinks FIRST, then merges aside!
   const yieldTraffic = createTrafficState();
   const aheadCar = spawnNpcAt(yieldTraffic, 2, 48, 'sedan', rand);
   aheadCar.lane = 2;
   aheadCar.targetLane = 2;
   aheadCar.x = laneToX(2);
+  aheadCar.yieldWillingness = 0.25;
 
   // First step with highBeamsOn=true -> car should turn on blinker (signalDir != 0) while STILL in lane 2!
   const firstRes = stepTrafficAI(yieldTraffic, 15, 'normal', 1 / 30, rand, 220, laneToX(2), true);
@@ -1411,5 +1434,621 @@ test('physics speed and distance are independent of FPS (30 vs 60 vs 165 FPS)', 
     `Distance traveled in 1s must match across 30/60/165 FPS (30=${r30.z.toFixed(2)}, 60=${r60.z.toFixed(2)}, 165=${r165.z.toFixed(2)})`
   );
 });
+
+test('high-beam yielding stays within ~44m headlight cone and respects stubborn driver noncompliance', () => {
+  const rand = makeSeededRand(777);
+  const traffic = createTrafficState();
+
+  // Far car 62m ahead (>44m headlight cone) with eager willingness must NOT yield
+  const farCar = spawnNpcAt(traffic, 2, 72, 'sedan', rand);
+  farCar.lane = 2;
+  farCar.targetLane = 2;
+  farCar.x = laneToX(2);
+  farCar.yieldWillingness = 0.05;
+
+  // Close car 28m ahead with stubborn willingness (>0.60) must ignore high-beams & enter cooldown
+  const stubbornCar = spawnNpcAt(traffic, 3, 38, 'sedan', rand);
+  stubbornCar.lane = 3;
+  stubbornCar.targetLane = 3;
+  stubbornCar.x = laneToX(3);
+  stubbornCar.driverKind = 'normal';
+  stubbornCar.yieldWillingness = 0.92;
+
+  const res = stepTrafficAI(traffic, 10, 'normal', 1 / 30, rand, 200, laneToX(2), true);
+  assert.equal(farCar.signalDir, 0, 'Car 62m ahead is outside 44m headlight cone and must not yield');
+  assert.equal(res.yieldedNpcs.length, 0, 'Out-of-range car must not award yield event');
+
+  // Flash directly behind stubbornCar in lane 3
+  const res2 = stepTrafficAI(traffic, 10, 'normal', 1 / 30, rand, 200, laneToX(3), true);
+  assert.equal(stubbornCar.signalDir, 0, 'Stubborn driver must refuse to yield immediately');
+  assert.ok((stubbornCar.yieldEvalCooldown ?? 0) > 2.0, 'Stubborn driver enters evaluation cooldown');
+  assert.equal(res2.yieldedNpcs.length, 0);
+});
+
+test('police siren clears nearby traffic within 38m radius without affecting distant cars', () => {
+  const rand = makeSeededRand(555);
+  const traffic = createTrafficState();
+
+  const nearbyNpc = spawnNpcAt(traffic, 2, 34, 'sedan', rand);
+  nearbyNpc.lane = 2;
+  nearbyNpc.targetLane = 2;
+  nearbyNpc.x = laneToX(2);
+  nearbyNpc.yieldWillingness = 0.35;
+
+  const distantNpc = spawnNpcAt(traffic, 2, 95, 'sedan', rand);
+  distantNpc.lane = 2;
+  distantNpc.targetLane = 2;
+  distantNpc.x = laneToX(2);
+  distantNpc.yieldWillingness = 0.1;
+
+  stepTrafficAI(traffic, 10, 'normal', 1 / 30, rand, 210, laneToX(2), false, {
+    sirenSources: [{ x: laneToX(2), z: 10 }],
+  });
+
+  assert.notEqual(nearbyNpc.signalDir, 0, 'Traffic 24m ahead of active siren must signal to clear lane');
+  assert.equal(distantNpc.signalDir, 0, 'Traffic 85m ahead of active siren is outside 38m radius');
+});
+
+test('AI cop pursuit brain spawns behind, chases target from rear, weaves around traffic, and eases when ahead', () => {
+  assert.ok(REAR_COP_FORMATION.every(([, zOff]) => zOff < 0), 'All AI cops must spawn behind robbers');
+  assert.equal(PVP_COP_HEADSTART_SEC, 5);
+
+  const diff = { minSpeed: 195, maxSpeed: 245, weaveSkill: 0.72, chaseBonus: 18 };
+  const traffic = createTrafficState();
+  const blocker = spawnNpcAt(traffic, 2, 120, 'sedan', makeSeededRand(11));
+  blocker.x = laneToX(2);
+  blocker.lane = 2;
+  blocker.targetLane = 2;
+  blocker.speedKmh = 95;
+
+  // Cop 35m behind robber in lane 2 with a slow blocker ahead -> accelerates & picks clear weave lane
+  const chaseCmd = computeAiCopPursuitCommand({
+    cop: { x: laneToX(2), z: 100, speedKmh: 190, targetLane: 2 },
+    target: { x: laneToX(3), z: 135, speedKmh: 205 },
+    copIndex: 0,
+    totalCops: 2,
+    diff,
+    npcs: traffic.npcs,
+    mapId: 'shuto_c1',
+  });
+  assert.equal(chaseCmd.shouldRepositionBehind, false);
+  assert.equal(chaseCmd.blockedAhead, true);
+  assert.notEqual(chaseCmd.targetLane, 2, 'Blocked AI cop must steer out of blocked lane');
+
+  // Cop overshot 25m ahead -> must ease speed instead of racing off into the distance
+  const aheadCmd = computeAiCopPursuitCommand({
+    cop: { x: laneToX(2), z: 165, speedKmh: 235, targetLane: 2 },
+    target: { x: laneToX(2), z: 140, speedKmh: 200 },
+    copIndex: 0,
+    totalCops: 2,
+    diff: { minSpeed: 195, maxSpeed: 245, weaveSkill: 0.72, chaseBonus: 18 },
+    npcs: [],
+    mapId: 'shuto_c1',
+  });
+  assert.ok(aheadCmd.desiredSpeedKmh < 200, `Overshot cop must slow below robber speed (${aheadCmd.desiredSpeedKmh})`);
+
+  // Cop stranded 300m behind -> repositions cleanly behind target
+  const warpCmd = computeAiCopPursuitCommand({
+    cop: { x: laneToX(2), z: 0, speedKmh: 190 },
+    target: { x: laneToX(2), z: 300, speedKmh: 210 },
+    copIndex: 0,
+    totalCops: 2,
+    diff,
+    npcs: [],
+    mapId: 'shuto_c1',
+  });
+  assert.equal(warpCmd.shouldRepositionBehind, true);
+  assert.ok(warpCmd.nextRearZ < 300);
+});
+
+test('robber HP scales ram damage with velocity, drains when boxed in, recovers on escape, and busts at 0 HP', () => {
+  const lightTap = computeCopRamHpDamage(8, 3);
+  const heavySlam = computeCopRamHpDamage(75, 14);
+  assert.ok(lightTap >= 10 && lightTap <= 16, `Light tap should deal modest HP (${lightTap})`);
+  assert.ok(heavySlam >= 28 && heavySlam <= 38, `Heavy slam should deal heavy HP (${heavySlam})`);
+  assert.ok(heavySlam > lightTap);
+
+  // Close pursuit drains HP (~16.2 HP/s when pinned slow at 100 km/h)
+  let drained = stepRobberPursuitHp({
+    hp: 100,
+    wasPursued: false,
+    closestCopDist: 5.0,
+    robberSpeedKmh: 100,
+    dt: 0.05,
+  });
+  for (let i = 1; i < 20; i++) {
+    drained = stepRobberPursuitHp({
+      hp: drained.hp,
+      wasPursued: drained.isBeingBusted,
+      closestCopDist: 5.0,
+      robberSpeedKmh: 100,
+      dt: 0.05,
+    });
+  }
+  assert.equal(drained.isBeingBusted, true);
+  assert.ok(drained.hp < 88 && drained.hp > 76, `1s box-in drain should leave ~78-86 HP, got ${drained.hp}`);
+
+  // Escaping >48m after pursuit triggers evasion + HP recovery
+  const escaped = stepRobberPursuitHp({
+    hp: 65,
+    wasPursued: true,
+    closestCopDist: 55,
+    robberSpeedKmh: 235,
+    dt: 0.1,
+  });
+  assert.equal(escaped.evaded, true);
+  assert.equal(escaped.hp, 77);
+
+  // Hitting 0 HP triggers bust
+  const busted = stepRobberPursuitHp({
+    hp: 3,
+    wasPursued: true,
+    closestCopDist: 4.5,
+    robberSpeedKmh: 85,
+    dt: 0.2,
+  });
+  assert.equal(busted.busted, true);
+  assert.equal(busted.hp, 0);
+  assert.equal(busted.bustProgress, 100);
+});
+
+test('computeNormalizedCarAnchor centers F40/Cheetah-style asymmetric multi-mesh cars on wheels and painted body union', () => {
+  // 1) Multi-mesh F40-like hierarchy where last traversed Paint mesh sits only on the right side (+0.77m)
+  const normRoot = new THREE.Group();
+  const raw = new THREE.Group();
+  raw.rotation.set(0, Math.PI, 0);
+  normRoot.add(raw);
+
+  const paintMat = new THREE.MeshStandardMaterial({ name: 'Paint' });
+  const tireMat = new THREE.MeshStandardMaterial({ name: 'Tires' });
+
+  const mainShell = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.8, 4.4), paintMat);
+  mainShell.name = 'Object_24';
+  mainShell.position.set(0.0, 0.55, 0.0);
+  raw.add(mainShell);
+
+  const rightFender = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.6, 3.8), paintMat);
+  rightFender.name = 'Object_28';
+  rightFender.position.set(0.76, 0.40, -0.15);
+  raw.add(rightFender);
+
+  // Asymmetric side mirror pushing raw outer bounds slightly left
+  const mirrorMat = new THREE.MeshStandardMaterial({ name: 'Mirror' });
+  const sideMirror = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.12, 0.18), mirrorMat);
+  sideMirror.position.set(-1.12, 0.9, -0.4);
+  raw.add(sideMirror);
+
+  // 4 symmetric wheels shifted +0.08 Z
+  for (const [idx, [wx, wz]] of [
+    [-0.82, -1.2],
+    [0.82, -1.2],
+    [-0.86, 1.36],
+    [0.86, 1.36],
+  ].entries()) {
+    const tire = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.64, 0.64), tireMat);
+    tire.name = `Tire.${idx + 1}`;
+    tire.position.set(wx, 0.32, wz);
+    raw.add(tire);
+  }
+
+  const anchor = computeNormalizedCarAnchor(normRoot, 'f40');
+  assert.equal(anchor.source, 'wheels');
+  assert.ok(Math.abs(anchor.centerX) < 0.001, `Wheels centerX must ignore right-side fender mesh & side mirror (got ${anchor.centerX})`);
+  assert.ok(Math.abs(anchor.centerZ - -0.08) < 0.001, `After PI yaw, Z midpoint (-1.36+1.2)/2 = -0.08 (got ${anchor.centerZ})`);
+
+  // Applying (-centerX, 0, -centerZ) seats the anchor at (0, 0)
+  raw.position.set(-anchor.centerX, 0, -anchor.centerZ);
+  const centered = computeNormalizedCarAnchor(normRoot, 'f40');
+  assert.ok(Math.abs(centered.centerX) < 0.0001 && Math.abs(centered.centerZ) < 0.0001);
+
+  // 2) Painted-body fallback (RX-7 style without separate wheel objects, with asymmetric exhaust trim)
+  const rxRoot = new THREE.Group();
+  const rxRaw = new THREE.Group();
+  rxRoot.add(rxRaw);
+
+  const rxPaintMat = new THREE.MeshStandardMaterial({ name: '02_-_Default' });
+  const rxHull = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.9, 4.4), rxPaintMat);
+  rxHull.position.set(0.12, 0.6, -0.05);
+  rxRaw.add(rxHull);
+
+  const trimMat = new THREE.MeshStandardMaterial({ name: 'Material_19' });
+  const exhaust = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.15, 0.6), trimMat);
+  exhaust.position.set(-0.98, 0.25, 2.25);
+  rxRaw.add(exhaust);
+
+  const rxAnchor = computeNormalizedCarAnchor(rxRoot, 'rx7');
+  assert.equal(rxAnchor.source, 'painted_body');
+  assert.ok(Math.abs(rxAnchor.centerX - 0.12) < 0.001, `Painted body anchor must ignore off-center exhaust (got ${rxAnchor.centerX})`);
+  assert.ok(Math.abs(rxAnchor.centerZ - -0.05) < 0.001);
+});
+
+test('GLB_MODEL_SPECS preserves valid centering configuration and enables custom cockpit for F40 & Cheetah', () => {
+  const keys = Object.keys(GLB_MODEL_SPECS) as Array<keyof typeof GLB_MODEL_SPECS>;
+  assert.equal(keys.length, 11);
+  for (const k of keys) {
+    const spec = GLB_MODEL_SPECS[k];
+    assert.ok(spec.targetLength >= 4.4 && spec.targetLength <= 4.8);
+    assert.ok(Number.isFinite(spec.rotationY));
+  }
+  assert.equal(GLB_MODEL_SPECS.ferrari_f40.hasBuiltInInterior, false);
+  assert.equal(GLB_MODEL_SPECS.grotti_cheetah.hasBuiltInInterior, false);
+});
+
+test('bakeStaticSkinnedMeshes converts detached SkinnedMesh car body into regular parent-locked Mesh', () => {
+  const root = new THREE.Group();
+  const geo = new THREE.BoxGeometry(1.9, 0.7, 4.3);
+  const count = geo.attributes.position.count;
+  const skinIndices = new Uint16Array(count * 4);
+  const skinWeights = new Float32Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    skinWeights[i * 4] = 1;
+  }
+  geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+  geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+
+  const mat = new THREE.MeshStandardMaterial({ color: 0xff2222 });
+  const skinned = new THREE.SkinnedMesh(geo, mat);
+  skinned.name = 'CheetahBody';
+  const bone = new THREE.Bone();
+  const skeleton = new THREE.Skeleton([bone]);
+  skinned.add(bone);
+  skinned.bind(skeleton);
+  root.add(skinned);
+
+  bakeStaticSkinnedMeshes(root);
+
+  let foundSkinned = false;
+  let foundStaticBody = false;
+  root.traverse((obj) => {
+    if ((obj as THREE.SkinnedMesh).isSkinnedMesh) foundSkinned = true;
+    if ((obj as THREE.Mesh).isMesh && obj.name === 'CheetahBody') {
+      foundStaticBody = true;
+      assert.equal((obj as THREE.Mesh).geometry.getAttribute('skinIndex'), undefined);
+    }
+  });
+  assert.equal(foundSkinned, false, 'All SkinnedMesh nodes must be baked to static Meshes');
+  assert.equal(foundStaticBody, true, 'Baked body Mesh must remain attached under parent group');
+});
+
+test('speed-scaled impact force prevents slow-bump launches while heavy trucks resist deflection', () => {
+  const rand = makeSeededRand(909);
+  const trafficSlow = createTrafficState();
+  const sedanSlow = spawnNpcAt(trafficSlow, 2, 120, 'sedan', rand);
+  sedanSlow.x = 0;
+  sedanSlow.speedKmh = 95;
+
+  const slowPlayer = createInitialPlayerState();
+  slowPlayer.x = 0.2;
+  slowPlayer.z = sedanSlow.z - ((PLAYER_DIMENSIONS.length + NPC_DIMENSIONS.sedan.length) * 0.5 - 0.35);
+  slowPlayer.speedKmh = 104; // Only ~9 km/h closing speed!
+  resolveSolidCollisions(slowPlayer, trafficSlow.npcs, 'shuto_c1', false);
+
+  assert.ok(
+    Math.abs(sedanSlow.crashVx ?? 0) < 3.0 && Math.abs(sedanSlow.crashYawVel ?? 0) < 1.2,
+    `Slow bump must not launch sedan (crashVx=${sedanSlow.crashVx}, yawVel=${sedanSlow.crashYawVel})`
+  );
+
+  // Heavy semi truck mass resists big lateral fling compared to light sedan at same high speed
+  const truckMass = getNpcMass('semi_truck');
+  const sedanMass = getNpcMass('sedan');
+  assert.ok(truckMass >= sedanMass * 6, `Semi truck must be dramatically heavier than sedan (${truckMass} vs ${sedanMass})`);
+
+  const trafficTruck = createTrafficState();
+  const semi = spawnNpcAt(trafficTruck, 2, 120, 'semi_truck', rand);
+  semi.x = 0;
+  semi.speedKmh = 78;
+  const fastPlayer = createInitialPlayerState();
+  fastPlayer.x = 0.4;
+  fastPlayer.z = semi.z - ((PLAYER_DIMENSIONS.length + NPC_DIMENSIONS.semi_truck.length) * 0.5 - 0.45);
+  fastPlayer.speedKmh = 250;
+  resolveSolidCollisions(fastPlayer, trafficTruck.npcs, 'shuto_c1', false);
+  assert.ok(
+    Math.abs(semi.crashVx ?? 0) < 4.5,
+    `Heavy semi truck must resist violent lateral fling (got crashVx=${semi.crashVx})`
+  );
+});
+
+test('roadLayout exposes JCT fork splits and dynamic construction lane closures', () => {
+  let sawJct = false;
+  let sawConstruction = false;
+  for (let z = 0; z < 16000; z += 40) {
+    const h = getRoadHazardAtZ(z, 'shuto_c1');
+    if (h.fork?.active && h.fork.dividerRightX > 0.8) {
+      sawJct = true;
+    }
+    if (h.construction?.active) {
+      sawConstruction = true;
+      const [minLane, maxLane] = getSafeLaneRangeAtZ(z, 60, 'shuto_c1');
+      assert.ok(
+        h.construction.blockedLane < minLane || h.construction.blockedLane > maxLane,
+        `Closed construction lane ${h.construction.blockedLane} must be excluded from safe lanes [${minLane}, ${maxLane}]`
+      );
+    }
+  }
+  assert.equal(sawJct, true, 'Expected at least one JCT fork split along shuto_c1');
+  assert.equal(sawConstruction, true, 'Expected at least one dynamic construction zone along shuto_c1');
+});
+
+test('engine overheating locks NOS until engine cools back down, and slipstream boosts NOS recovery', () => {
+  const player = createInitialPlayerState();
+  player.speedKmh = 260;
+  player.nos = 100;
+  player.engineTemp = 117;
+
+  // Hold redline + NOS until overheat triggers (>= 120C)
+  let t = 0;
+  for (let i = 0; i < 120; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: false, right: false, boost: true },
+      1 / 60,
+      t,
+      false
+    );
+  }
+  assert.equal(player.nosOverheated, true, 'Sustained NOS near thermal limit must trigger NOS overheat lockout');
+  assert.equal(player.isBoosting, false, 'NOS must stay locked out while overheated');
+
+  // Ease off throttle/NOS and verify engine cools down & unlocks NOS
+  for (let i = 0; i < 420; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: false, brake: false, left: false, right: false, boost: false },
+      1 / 60,
+      t,
+      false
+    );
+  }
+  assert.equal(player.nosOverheated, false, 'Engine cooling below threshold must unlock NOS again');
+});
+
+test('escalating police heat ramps 1-5 stars, roadblocks preserve open escape lane, and Pit Ram adds bonus damage', () => {
+  const staticStart = computeEscalatingHeatLevel(180, 'static', 2);
+  assert.equal(staticStart.heatLevel, 1);
+  assert.equal(staticStart.hasHeli, false);
+  assert.equal(staticStart.hasRoadblocks, false);
+
+  const heat1 = computeEscalatingHeatLevel(5, 'escalating', 1);
+  const heat3 = computeEscalatingHeatLevel(75, 'escalating', 1);
+  const heat5 = computeEscalatingHeatLevel(190, 'escalating', 1);
+  assert.equal(heat1.heatLevel, 1);
+  assert.equal(heat3.heatLevel, 3);
+  assert.equal(heat3.hasRoadblocks, true, 'Heat 3+ must enable rolling roadblocks');
+  assert.equal(heat5.heatLevel, 5);
+  assert.equal(heat5.hasHeli, true, 'Heat 4-5 must deploy helicopter spotlight');
+
+  let nextId = 9000;
+  const roadblock = buildRoadblockNpcs({
+    spawnZ: 1000,
+    mapId: 'shuto_c1',
+    nextId: () => nextId++,
+    seed: 1,
+  });
+  const [minLane, maxLane] = getSafeLaneRangeAtZ(1000, 30, 'shuto_c1');
+  const totalLanes = maxLane - minLane + 1;
+  assert.ok(
+    roadblock.length <= totalLanes - 1,
+    `Roadblock must ALWAYS leave at least 1 open escape lane (cars=${roadblock.length}, lanes=${totalLanes})`
+  );
+
+  const normalRam = computeCopRamHpDamage(120, 6, false);
+  const pitRam = computeCopRamHpDamage(120, 6, true);
+  assert.ok(pitRam > normalRam + 6, `Pit Ram Burst must deal noticeably higher damage (${pitRam} vs ${normalRam})`);
+});
+
+test('roadSplitsEnabled and constructionZonesEnabled admin toggles cleanly disable road hazards', () => {
+  let forkZ = -1;
+  let constructionZ = -1;
+  for (let z = 0; z < 16000; z += 25) {
+    const h = getRoadHazardAtZ(z, 'shuto_c1');
+    if (forkZ < 0 && h.fork?.active && h.fork.dividerRightX > 1.2) forkZ = z;
+    if (constructionZ < 0 && h.construction?.active) constructionZ = z;
+    if (forkZ >= 0 && constructionZ >= 0) break;
+  }
+  assert.ok(forkZ >= 0 && constructionZ >= 0, 'Baseline shuto_c1 must have both a fork and a construction zone');
+
+  const noForkHazard = getRoadHazardAtZ(forkZ, 'shuto_c1', { roadSplitsEnabled: false });
+  assert.equal(noForkHazard.fork, null, 'Fork hazard must be absent when roadSplitsEnabled is false');
+  assert.equal(
+    isLaneBlockedByRoadHazard(2, forkZ, 120, 'shuto_c1', { roadSplitsEnabled: false }),
+    false,
+    'Lane 2 must be open when roadSplitsEnabled is false'
+  );
+  const noForkBounds = getRoadBoundsAtZ(forkZ, 'shuto_c1', { roadSplitsEnabled: false });
+  assert.notEqual(noForkBounds.feature, 'jct_fork');
+
+  const baseConstr = getRoadHazardAtZ(constructionZ, 'shuto_c1').construction!;
+  const noConstrHazard = getRoadHazardAtZ(constructionZ, 'shuto_c1', { constructionZonesEnabled: false });
+  assert.equal(noConstrHazard.construction, null, 'Construction hazard must be absent when constructionZonesEnabled is false');
+  assert.equal(
+    isLaneBlockedByRoadHazard(baseConstr.blockedLane, constructionZ, 120, 'shuto_c1', { constructionZonesEnabled: false }),
+    false,
+    'Closed construction lane must reopen when constructionZonesEnabled is false'
+  );
+});
+
+test('solid road separator clamping blocks player and pushed NPCs from phasing into JCT dividers or construction blocks', () => {
+  let forkZ = -1;
+  for (let z = 0; z < 16000; z += 20) {
+    const h = getRoadHazardAtZ(z, 'shuto_c1');
+    if (h.fork?.active && h.fork.dividerRightX > 1.4) {
+      forkZ = z;
+      break;
+    }
+  }
+  assert.ok(forkZ >= 0);
+  const fork = getRoadHazardAtZ(forkZ, 'shuto_c1').fork!;
+
+  const player = createInitialPlayerState();
+  player.z = forkZ;
+  player.x = 0.0;
+  player.speedKmh = 210;
+  player.passiveMode = true;
+  stepPlayerPhysics(
+    player,
+    { throttle: true, brake: false, left: false, right: false, boost: false },
+    1 / 60,
+    1.0,
+    false,
+    { mapId: 'shuto_c1', roadSplitsEnabled: true, constructionZonesEnabled: true }
+  );
+  const minClearX = fork.dividerRightX + PLAYER_DIMENSIONS.width * 0.5 - 0.05;
+  assert.ok(
+    Math.abs(player.x) >= minClearX,
+    `Player must stay outside JCT fork divider (|x|=${Math.abs(player.x).toFixed(2)}, min=${minClearX.toFixed(2)})`
+  );
+
+  const rand = makeSeededRand(2026);
+  const traffic = createTrafficState();
+  const npc = spawnNpcAt(traffic, 3, forkZ, 'sedan', rand);
+  npc.x = fork.dividerRightX + NPC_DIMENSIONS.sedan.width * 0.5 + 0.12;
+  npc.speedKmh = 95;
+  const striker = createInitialPlayerState();
+  striker.z = forkZ;
+  striker.x = npc.x + (PLAYER_DIMENSIONS.width + NPC_DIMENSIONS.sedan.width) * 0.5 - 0.45;
+  striker.vx = -14;
+  striker.speedKmh = 230;
+  resolveSolidCollisions(striker, traffic.npcs, 'shuto_c1', false, 1.0, {
+    roadSplitsEnabled: true,
+    constructionZonesEnabled: true,
+  });
+  const npcHalfW = getRotatedNpcExtents(NPC_DIMENSIONS.sedan, npc.yaw).halfW;
+  assert.ok(
+    npc.x - npcHalfW >= fork.dividerRightX - 0.06 || npc.x + npcHalfW <= fork.dividerLeftX + 0.06,
+    `Pushed NPC must never phase into JCT separator (npc.x=${npc.x.toFixed(2)}, divider=[${fork.dividerLeftX.toFixed(2)}, ${fork.dividerRightX.toFixed(2)}])`
+  );
+
+  const clamped = clampCarOutsideRoadHazards(laneToX(0), forkZ, 0.9, 'shuto_c1', { roadSplitsEnabled: true });
+  assert.equal(clamped.hitSeparator, false);
+});
+
+test('direct rear-end bumps never trigger paint scrape and valid scrapes respect cooldown without per-tick spam', () => {
+  const rand = makeSeededRand(4141);
+  const traffic = createTrafficState();
+  const scoring = createInitialScoringState(0);
+  scoring.combo = 3.0;
+  scoring.comboTimer = 1.0;
+
+  const rearNpc = spawnNpcAt(traffic, 2, 140, 'sedan', rand);
+  rearNpc.x = 0;
+  rearNpc.speedKmh = 100;
+  const player = createInitialPlayerState();
+  player.x = 0.05;
+  player.z = rearNpc.z - ((PLAYER_DIMENSIONS.length + NPC_DIMENSIONS.sedan.length) * 0.5 - 0.25);
+  player.speedKmh = 112;
+  const rearTap = resolveSolidCollisions(player, traffic.npcs, 'shuto_c1', false);
+  assert.equal(rearTap.impactKind, 'bump', 'Direct rear-end tap must return bump, not scrape');
+
+  const rearScore = evaluateTrafficScoring(
+    player,
+    traffic.npcs,
+    scoring,
+    1 / 60,
+    1.0,
+    false,
+    rearTap.collidedNpc,
+    0,
+    [],
+    rearTap.impactKind
+  );
+  assert.equal(rearScore.scrapeTriggered, false, 'Rear-end bump must never trigger PAINT SCRAPE notification');
+  assert.equal(rearScore.events.some((e) => e.label.includes('SCRAPE')), false);
+
+  const sideNpc = spawnNpcAt(traffic, 3, 240, 'sedan', rand);
+  sideNpc.x = laneToX(3);
+  sideNpc.speedKmh = 110;
+  player.z = sideNpc.z;
+  player.speedKmh = 132;
+  player.vx = 1.8;
+  player.hitCooldown = 0;
+  player.scrapeCooldown = 0;
+  player.x = sideNpc.x - (PLAYER_DIMENSIONS.width + NPC_DIMENSIONS.sedan.width) * 0.5 + 0.14;
+
+  const firstScrape = resolveSolidCollisions(player, [sideNpc], 'shuto_c1', false);
+  assert.equal(firstScrape.impactKind, 'scrape');
+  const firstScore = evaluateTrafficScoring(
+    player,
+    [sideNpc],
+    scoring,
+    1 / 60,
+    2.0,
+    false,
+    firstScrape.collidedNpc,
+    0,
+    [],
+    firstScrape.impactKind
+  );
+  assert.equal(firstScore.scrapeTriggered, true, 'First valid side graze should trigger paint scrape once');
+  assert.ok((player.scrapeCooldown ?? 0) > 1.0, 'Paint scrape must arm cooldown timer');
+
+  const secondScore = evaluateTrafficScoring(
+    player,
+    [sideNpc],
+    scoring,
+    1 / 60,
+    2.02,
+    false,
+    sideNpc,
+    0,
+    [],
+    'scrape'
+  );
+  assert.equal(secondScore.scrapeTriggered, false, 'Consecutive scrape tick within cooldown must be suppressed');
+  assert.equal(secondScore.events.length, 0, 'Consecutive scrape tick must not emit duplicate PAINT SCRAPE event');
+});
+
+test('NPC traffic avoids spawning or staying inside active JCT fork dividers and construction closures', () => {
+  let forkZ = -1;
+  for (let z = 0; z < 16000; z += 20) {
+    const h = getRoadHazardAtZ(z, 'shuto_c1');
+    if (h.fork?.active && h.fork.dividerRightX > 1.4) {
+      forkZ = z;
+      break;
+    }
+  }
+  assert.ok(forkZ >= 0);
+
+  const rand = makeSeededRand(8080);
+  const traffic = createTrafficState();
+  let playerZ = forkZ - 260;
+  for (let i = 0; i < 180; i++) {
+    playerZ += 3.0;
+    stepTrafficAI(traffic, playerZ, 'rush_hour', 1 / 30, rand, 210, laneToX(1), false, {
+      mapId: 'shuto_c1',
+      roadSplitsEnabled: true,
+      constructionZonesEnabled: true,
+    });
+
+    for (const npc of traffic.npcs) {
+      const h = getRoadHazardAtZ(npc.z, 'shuto_c1', { roadSplitsEnabled: true, constructionZonesEnabled: true });
+      const rotHalfW = getRotatedNpcExtents(NPC_DIMENSIONS[npc.type], npc.yaw).halfW;
+      if (h.fork?.active && h.fork.dividerRightX > 0.35) {
+        const insideDivider =
+          npc.x + rotHalfW > h.fork.dividerLeftX + 0.15 && npc.x - rotHalfW < h.fork.dividerRightX - 0.15;
+        assert.equal(
+          insideDivider,
+          false,
+          `NPC #${npc.id} phased into JCT fork divider at z=${npc.z.toFixed(1)}, x=${npc.x.toFixed(2)}`
+        );
+      }
+      if (h.construction?.active) {
+        const insideConstr =
+          npc.x + rotHalfW > h.construction.blockedMinX + 0.15 &&
+          npc.x - rotHalfW < h.construction.blockedMaxX - 0.15;
+        assert.equal(
+          insideConstr,
+          false,
+          `NPC #${npc.id} phased into construction zone at z=${npc.z.toFixed(1)}, x=${npc.x.toFixed(2)}`
+        );
+      }
+    }
+  }
+});
+
+
+
+
 
 

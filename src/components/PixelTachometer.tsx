@@ -9,12 +9,15 @@ interface PixelTachometerProps {
   maxNos: number;
   flowTier: FlowTier;
   isBoosting: boolean;
-  hazardsOn: boolean;
-  onToggleHazards: () => void;
+  engineTemp?: number;
+  nosOverheated?: boolean;
+  turboBoostPsi?: number;
+  empDisabledTimer?: number;
 }
 
 /**
- * Chunky retro arcade pixel speedometer + analog tachometer dial + gear indicator + NOS/Overcharge bar + hazard toggle
+ * Chunky retro arcade pixel speedometer + analog tachometer dial + gear indicator
+ * + NOS/Overcharge bar + compact Engine Temp & Turbo Boost PSI gauges.
  */
 export const PixelTachometer: React.FC<PixelTachometerProps> = ({
   speedKmh,
@@ -24,10 +27,11 @@ export const PixelTachometer: React.FC<PixelTachometerProps> = ({
   maxNos,
   flowTier,
   isBoosting,
-  hazardsOn,
-  onToggleHazards,
+  engineTemp = 82,
+  nosOverheated = false,
+  turboBoostPsi = 0,
+  empDisabledTimer = 0,
 }) => {
-  // Dial sweep from 135 deg (0 RPM) to 405 deg (9.5 RPM) -> 270 degree arc
   const clampedRpm = Math.max(0, Math.min(9.5, rpm));
   const startDeg = 138;
   const sweepDeg = 252;
@@ -45,6 +49,15 @@ export const PixelTachometer: React.FC<PixelTachometerProps> = ({
   const isOvercharged = nos > 100.5;
   const isOverdrive = flowTier >= 3;
   const displayMph = kmhToMph(speedKmh);
+  const roundedTemp = Math.round(engineTemp);
+  const tempFrac = Math.max(0, Math.min(1, (engineTemp - 72) / 56));
+  const tempColor =
+    nosOverheated || engineTemp >= 112
+      ? '#f43f5e'
+      : engineTemp >= 100
+        ? '#f59e0b'
+        : '#34d399';
+  const empLocked = empDisabledTimer > 0.05;
 
   return (
     <div
@@ -52,40 +65,34 @@ export const PixelTachometer: React.FC<PixelTachometerProps> = ({
       data-testid="speedometer-cluster"
     >
       <div className="relative flex items-end gap-2">
-        {/* Left side compact GEAR + NOS + HAZARD stack */}
-        <div className="flex flex-col items-end gap-1.5 pb-1">
-          {/* Clickable Hazard Flashers toggle ([H]) */}
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleHazards();
-            }}
-            aria-label={hazardsOn ? 'Turn off hazard flashers' : 'Turn on hazard flashers'}
-            title="Toggle Hazard Flashers [H]"
-            className={`pointer-events-auto flex items-center gap-1.5 px-2 py-1 border-2 font-pixel text-[10px] tracking-wider transition-colors ${
-              hazardsOn
-                ? 'bg-[#3b1510] border-[#ff6b2b] text-[#ffbe55]'
-                : 'bg-[#0b101c]/85 border-slate-600/70 text-slate-400 hover:border-amber-400/70 hover:text-amber-300'
-            }`}
-          >
-            <svg viewBox="0 0 20 18" className="w-4 h-3.5 shrink-0" aria-hidden="true">
-              <polygon
-                points="10,1 19,17 1,17"
-                fill={hazardsOn ? '#ff3b30' : 'none'}
-                stroke={hazardsOn ? '#fde047' : 'currentColor'}
-                strokeWidth="2"
-              />
-              <polygon
-                points="10,6 15,15 5,15"
-                fill="none"
-                stroke={hazardsOn ? '#fff7ed' : 'currentColor'}
-                strokeWidth="1.4"
-              />
-            </svg>
-            <span className="whitespace-nowrap">[H]</span>
-          </button>
+        {/* Left side compact TURBO + TEMP + GEAR + NOS stack (Hazard button removed) */}
+        <div className="flex flex-col items-end gap-1 pb-1">
+          {/* Turbo Boost PSI + Engine Temp compact bar */}
+          <div className="flex items-center gap-1.5 bg-[#070b14]/82 border border-slate-700/80 px-2 py-0.5">
+            <span className="font-pixel text-[6.5px] text-cyan-300 tabular-nums">
+              {turboBoostPsi >= 0 ? `+${turboBoostPsi.toFixed(1)}` : turboBoostPsi.toFixed(1)} PSI
+            </span>
+            <span className="text-slate-600">|</span>
+            <span
+              className={`font-pixel text-[6.5px] tabular-nums ${
+                nosOverheated ? 'text-rose-400 animate-pulse' : 'text-slate-200'
+              }`}
+              data-testid="hud-engine-temp"
+            >
+              {roundedTemp}°C
+            </span>
+          </div>
+
+          {/* Engine Temp slim thermal bar */}
+          <div className="w-28 h-1.5 bg-[#070b14]/85 border border-slate-600/80 overflow-hidden">
+            <div
+              className="h-full transition-[width] duration-100"
+              style={{
+                width: `${Math.max(8, Math.round(tempFrac * 100))}%`,
+                backgroundColor: tempColor,
+              }}
+            />
+          </div>
 
           {/* GEAR readout */}
           <div className="flex items-baseline gap-1.5 pixel-text-shadow">
@@ -98,24 +105,34 @@ export const PixelTachometer: React.FC<PixelTachometerProps> = ({
             </span>
           </div>
 
-          {/* NOS Boost Bar (+ Overcharge extension when clean driving unlocks >100% cap!) */}
+          {/* NOS Boost Bar (+ Overcharge extension / Overheat or EMP lockout visual) */}
           <div className="flex items-center gap-1.5">
             <span
-              className={`font-pixel text-[11px] tracking-wider pixel-text-shadow-sm ${
-                isBoosting
-                  ? isOverdrive
-                    ? 'text-[#22d3ee]'
-                    : 'text-[#fde047]'
-                  : isOvercharged
-                    ? 'text-[#c084fc]'
-                    : 'text-[#38bdf8]'
+              className={`font-pixel text-[10px] tracking-wider pixel-text-shadow-sm ${
+                empLocked
+                  ? 'text-sky-300 animate-pulse'
+                  : nosOverheated
+                    ? 'text-rose-400 animate-pulse'
+                    : isBoosting
+                      ? isOverdrive
+                        ? 'text-[#22d3ee]'
+                        : 'text-[#fde047]'
+                      : isOvercharged
+                        ? 'text-[#c084fc]'
+                        : 'text-[#38bdf8]'
               }`}
             >
-              {isOvercharged ? 'NOS+' : 'NOS'}
+              {empLocked ? 'EMP' : nosOverheated ? 'HOT' : isOvercharged ? 'NOS+' : 'NOS'}
             </span>
             <div
               className={`h-4 bg-[#070b14]/90 border-2 p-[2px] flex gap-[2px] ${
-                hasOverchargeCap ? 'w-28 border-cyan-300/85' : 'w-24 border-slate-400/80'
+                empLocked
+                  ? 'w-28 border-sky-400'
+                  : nosOverheated
+                    ? 'w-28 border-rose-500'
+                    : hasOverchargeCap
+                      ? 'w-28 border-cyan-300/85'
+                      : 'w-24 border-slate-400/80'
               }`}
               aria-label={`Nitro ${Math.round(nos)} of ${maxNos}`}
             >
@@ -124,15 +141,20 @@ export const PixelTachometer: React.FC<PixelTachometerProps> = ({
                   className="h-full transition-[width] duration-75"
                   style={{
                     width: `${hasOverchargeCap ? (nosPct / maxNos) * 100 : nosPct}%`,
-                    backgroundColor: isBoosting
-                      ? isOverdrive
-                        ? '#22d3ee'
-                        : '#fde047'
-                      : '#38bdf8',
-                    boxShadow: isBoosting ? '0 0 8px #38bdf8' : 'none',
+                    backgroundColor: empLocked
+                      ? '#38bdf8'
+                      : nosOverheated
+                        ? '#f43f5e'
+                        : isBoosting
+                          ? isOverdrive
+                            ? '#22d3ee'
+                            : '#fde047'
+                          : '#38bdf8',
+                    opacity: empLocked || nosOverheated ? 0.55 : 1,
+                    boxShadow: isBoosting && !nosOverheated && !empLocked ? '0 0 8px #38bdf8' : 'none',
                   }}
                 />
-                {hasOverchargeCap && overPct > 0 && (
+                {hasOverchargeCap && overPct > 0 && !nosOverheated && !empLocked && (
                   <div
                     className="h-full transition-[width] duration-75"
                     style={{
@@ -154,12 +176,11 @@ export const PixelTachometer: React.FC<PixelTachometerProps> = ({
             className="w-full h-full overflow-visible"
             aria-label={`Speed ${displayMph} miles per hour`}
           >
-            {/* Dark tachometer backing dial */}
             <circle
               cx={cx}
               cy={cy}
               r={78}
-              fill="rgba(7, 11, 20, 0.88)"
+              fill="rgba(7, 11, 20, 0.86)"
               stroke="#cbd5e1"
               strokeWidth="4"
             />
@@ -230,7 +251,6 @@ export const PixelTachometer: React.FC<PixelTachometerProps> = ({
               );
             })}
 
-            {/* RPM label */}
             <text
               x={cx}
               y={cy - 18}

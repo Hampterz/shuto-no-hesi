@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Bot,
   Check,
   Copy,
   Crown,
+  Flame,
   Globe,
   Info,
   Link2,
@@ -18,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  AiCopHeatMode,
   BotDifficulty,
   CarClassFilter,
   GAME_MODES,
@@ -27,6 +29,7 @@ import {
   MapId,
   PhysicsTier,
   PlayerRole,
+  PvpCaughtMode,
   RemoteRacerState,
   RoomSettings,
   StartType,
@@ -37,6 +40,7 @@ import {
 } from '../game/types';
 import { WEATHER_ORDER, WEATHER_PRESETS } from '../game/weatherPresets';
 import { MapPreviewCard } from './MapPreviewCard';
+import { SettingTooltip } from './SettingTooltip';
 
 interface LanRoomSummary {
   roomCode: string;
@@ -110,11 +114,11 @@ const DENSITY_OPTIONS: Array<{ id: TrafficDensity; label: string; tip: string }>
   {
     id: 'adaptive',
     label: 'ADAPTIVE',
-    tip: 'Dynamic traffic waves! Swells from open midnight stretches into intense rush-hour pockets, then eases off again.',
+    tip: 'Dynamic traffic waves that swell from open midnight stretches into intense rush-hour pockets, then ease off again.',
   },
   { id: 'light', label: 'LIGHT', tip: 'Sparse midnight traffic with huge weaving corridors — ideal for 185+ MPH top-speed pulls.' },
   { id: 'normal', label: 'MEDIUM', tip: 'Balanced Tokyo expressway flow with steady lane-cutting pockets.' },
-  { id: 'rush_hour', label: 'HEAVY', tip: 'Dense No Hesi traffic requiring razor-sharp diagonal weaving (never spawns unpassable walls!).' },
+  { id: 'rush_hour', label: 'HEAVY', tip: 'Dense No Hesi traffic requiring razor-sharp diagonal weaving (always leaves escape gaps).' },
   { id: 'midnight_jam', label: 'MAX JAM', tip: 'Extreme wall-to-wall traffic intensity with tight 1-lane escape gaps always preserved.' },
 ];
 
@@ -128,7 +132,7 @@ const TRAFFIC_SPEED_OPTIONS: Array<{ id: TrafficSpeedPreset; label: string; tip:
   {
     id: 'adaptive',
     label: 'ADAPTIVE',
-    tip: 'Live mixed traffic speeds! Spawns slowpokes, normal commuters, fast speeders, AND rogue street racers who try to race you!',
+    tip: 'Live mixed traffic speeds: spawns slowpokes, normal commuters, fast speeders, and rogue street racers.',
   },
   { id: 'realistic', label: 'REALISTIC', tip: 'Authentic expressway cruising speeds (44–65 MPH) for classic high-speed speed differential.' },
   { id: 'standard', label: 'STANDARD', tip: 'Brisk arcade highway pace (53–78 MPH) with smoother closing speeds.' },
@@ -138,19 +142,19 @@ const TRAFFIC_SPEED_OPTIONS: Array<{ id: TrafficSpeedPreset; label: string; tip:
 const PHYSICS_TIER_OPTIONS: Array<{ id: PhysicsTier; label: string; tip: string }> = [
   { id: 'spec', label: 'SPEC', tip: 'Planted, forgiving arcade grip for effortless close-call combos.' },
   { id: 'tuned', label: 'TUNED', tip: 'Balanced street-tuner physics with crisp diagonal weave steering and progressive brake slip.' },
-  { id: 'realistic', label: 'SRP REAL', tip: 'Authentic wet-highway weight transfer — hard braking mid-turn triggers tire slip and countersteer!' },
+  { id: 'realistic', label: 'SRP REAL', tip: 'Authentic wet-highway weight transfer — hard braking mid-turn triggers tire slip and countersteer.' },
 ];
 
 const TUNE_MODE_OPTIONS: Array<{ id: TuneMode; label: string; tip: string }> = [
   {
     id: 'tuned',
     label: 'CUSTOM TUNES',
-    tip: 'Players bring their custom Garage engine, tire, aero, brake & weight tunes (strictly balanced with pros & cons).',
+    tip: 'Players bring their custom Garage engine, tire, aero, brake, and weight tunes (balanced with pros and cons).',
   },
   {
     id: 'stock',
     label: 'STOCK ONLY',
-    tip: 'Pure driver skill! All cars run equal OEM stock performance while keeping their custom visual builds.',
+    tip: 'Pure driver skill: all cars run equal OEM stock performance while keeping their visual paint and underglow.',
   },
 ];
 
@@ -158,12 +162,38 @@ const START_TYPE_OPTIONS: Array<{ id: StartType; label: string; tip: string }> =
   {
     id: 'rolling',
     label: 'ROLLING START',
-    tip: 'Instant 113 MPH rolling highway entry onto the Shuto Expressway!',
+    tip: 'Instant 113 MPH rolling highway entry onto the Shuto Expressway.',
   },
   {
     id: 'standing',
     label: 'STARTING LINE',
-    tip: 'All players & bots line up at 0 MPH on the starting grid for a 3-2-1-GO countdown. Hold [W] to rev!',
+    tip: 'All players and bots line up at 0 MPH on the starting grid for a 3-2-1-GO countdown. Hold [W] to rev.',
+  },
+];
+
+const AI_COP_HEAT_OPTIONS: Array<{ id: AiCopHeatMode; label: string; tip: string }> = [
+  {
+    id: 'escalating',
+    label: 'ESCALATING 1★→5★',
+    tip: 'Wanted heat ramps up over time: 1-2★ rear cruisers, 3★ rolling roadblocks & flare chokepoints, 4-5★ twin Interceptor bosses + EMP + sweeping Helicopter spotlight!',
+  },
+  {
+    id: 'static',
+    label: 'STATIC PATROL',
+    tip: 'Classic steady Keishicho patrol chase from behind without escalating roadblocks or helicopter spotlights.',
+  },
+];
+
+const PVP_CAUGHT_OPTIONS: Array<{ id: PvpCaughtMode; label: string; tip: string }> = [
+  {
+    id: 'turn_cop',
+    label: 'TURN INTO COP',
+    tip: 'Infection pursuit: busted robbers switch to Keishicho Cops with Siren EMP [E] and Pit Ram [R] to hunt remaining outlaws.',
+  },
+  {
+    id: 'spectate',
+    label: 'SPECTATE PLAYERS',
+    tip: 'Elimination pursuit: caught robbers enter live Spectator Cam and can switch freely between any surviving player ([A]/[D]).',
   },
 ];
 
@@ -177,7 +207,7 @@ const BOT_NAMES = [
 ];
 
 const CLASS_FILTER_OPTIONS: Array<{ id: CarClassFilter; label: string; tip: string }> = [
-  { id: 'open', label: 'OPEN ALL', tip: 'All 13 street, JDM, and supercar chassis are allowed in the lobby.' },
+  { id: 'open', label: 'OPEN ALL', tip: 'All street, JDM, and supercar chassis are allowed in the lobby.' },
   { id: 'jdm_legends', label: 'JDM LEGENDS', tip: 'Restricts live car switching to AWD/touring icons & grand tourers.' },
   { id: 'vtec_rotary', label: 'VTEC / ROTARY', tip: 'Restricts live car switching to agile rotary, VTEC, and lightweight coupes.' },
 ];
@@ -186,14 +216,14 @@ const BOT_DIFFICULTIES: Array<{ id: BotDifficulty; label: string; color: string;
   { id: 'chill', label: 'CHILL', color: '#4ade80', tip: 'Relaxed AI cruising around 120–134 MPH — easy to draft and overtake.' },
   { id: 'street', label: 'STREET', color: '#38bdf8', tip: 'Fun street rival pace (134–149 MPH) that weaves realistically around traffic.' },
   { id: 'pro', label: 'PRO', color: '#fde047', tip: 'Fast midnight runner (146–163 MPH) chaining close calls without cheating.' },
-  { id: 'wangan', label: 'WANGAN', color: '#f43f5e', tip: 'Top-tier Wangan ace (158–175 MPH) pushing hard on open straights — still beatable!' },
+  { id: 'wangan', label: 'WANGAN', color: '#f43f5e', tip: 'Top-tier Wangan ace (158–175 MPH) pushing hard on open straights.' },
 ];
 
 const RULE_TOGGLES = [
   {
     key: 'allowCarSwitch' as const,
     label: 'LIVE CAR [G]',
-    tip: 'Allow players to swap between unlocked JDM cars mid-drive by pressing [G].',
+    tip: 'Allow swapping between unlocked cars mid-drive in Solo runs by pressing [G] (disabled in PvP multiplayer).',
   },
   {
     key: 'passiveModeAllowed' as const,
@@ -215,7 +245,6 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   playerName,
   onPlayerNameChange,
   settings,
-  playerRole,
   isHost,
   wsConnected,
   racers,
@@ -237,13 +266,10 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   const [invitePreview, setInvitePreview] = useState<InviteRoomPreview | null>(null);
   const [preferredJoinRole, setPreferredJoinRole] = useState<PlayerRole>('robber');
   const [copiedField, setCopiedField] = useState<'code' | 'url' | 'lan' | null>(null);
-  const [startingTunnel, setStartingTunnel] = useState(false);
-  const [tunnelMsg, setTunnelMsg] = useState('');
-  const autoTunnelAttemptedRef = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [hoveredMapId, setHoveredMapId] = useState<MapId | null>(null);
   const [hoverTip, setHoverTip] = useState<string>(
-    'Hover over any Host Admin setting to see what it does, or hover any Map to preview its route!'
+    'Hover over any setting for 1 second for a detailed tooltip, or hover any Map to preview its route!'
   );
 
   const isConfigMode = mode === 'create' || mode === 'solo';
@@ -305,27 +331,6 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
     };
   }, [joinCodeInput, mode, joinedWaitingInLobby]);
 
-  const startOnlineTunnel = useCallback(async () => {
-    setStartingTunnel(true);
-    setTunnelMsg('');
-    try {
-      const res = await fetch('/api/tunnel/start', { method: 'POST' });
-      const data = (await res.json()) as { ok?: boolean; publicUrl?: string; error?: string };
-      if (res.ok && data.publicUrl) {
-        onPublicOriginChange?.(data.publicUrl);
-        await fetchLanInfo();
-      } else {
-        setTunnelMsg(data.error || 'Could not start online tunnel.');
-      }
-    } catch {
-      setTunnelMsg('Could not reach server to start public link.');
-    } finally {
-      setStartingTunnel(false);
-    }
-  }, [fetchLanInfo, onPublicOriginChange]);
-
-  // Auto-tunnel disabled: use Localhost Code locally or Render Code on Render.
-
   const copyText = (text: string, field: 'code' | 'url' | 'lan') => {
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(text).catch(() => {});
@@ -347,11 +352,11 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
     !/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(window.location.hostname)
       ? window.location.origin
       : '');
-  const shareInviteUrl = effectivePublicBase
-    ? `${effectivePublicBase}/?room=${encodeURIComponent(roomCode || 'SHUTO-01')}`
+  const shareInviteUrl = effectivePublicBase && roomCode
+    ? `${effectivePublicBase}/?room=${encodeURIComponent(roomCode)}`
     : '';
-  const lanInviteUrl = lanInfo?.lanUrl
-    ? `${lanInfo.lanUrl}/?room=${encodeURIComponent(roomCode || 'SHUTO-01')}`
+  const lanInviteUrl = lanInfo?.lanUrl && roomCode
+    ? `${lanInfo.lanUrl}/?room=${encodeURIComponent(roomCode)}`
     : '';
 
   const applyPatch = (patch: Partial<RoomSettings>) => {
@@ -407,7 +412,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
       className={
         isFullPage
           ? 'fixed inset-0 z-40 flex flex-col bg-[#060a14]'
-          : 'absolute inset-0 z-40 flex items-center justify-center bg-[#04070f]/84 backdrop-blur-[3px] p-2.5 sm:p-4'
+          : 'absolute inset-0 z-40 flex items-center justify-center bg-[#04070f]/86 p-2.5 sm:p-4'
       }
       data-testid={
         mode === 'solo'
@@ -438,9 +443,9 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                   {mode === 'solo'
                     ? 'SOLO EXPRESSWAY SETUP'
                     : mode === 'create'
-                      ? 'CREATE ONLINE & WI-FI LOBBY'
+                      ? 'PARTY LOBBY // ADMIN SETUP'
                       : joinedWaitingInLobby
-                        ? `SYNCED LOBBY // ${roomCode}`
+                        ? `PARTY LOBBY // ${roomCode}`
                         : 'JOIN ONLINE OR WI-FI LOBBY'}
                 </h2>
                 {mode === 'create' && !canEdit && (
@@ -452,11 +457,11 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
               </div>
               <p className="font-retro text-[13px] text-slate-400 leading-none mt-1">
                 {mode === 'solo'
-                  ? 'FULL SOLO CUSTOMIZATION · MAPS, MODES, DARK NIGHT, ONCOMING TRAFFIC & BOTS'
+                  ? 'CONFIGURE MAPS, MODES, ESCALATING HEAT, TRAFFIC & BOTS · HOVER ANY SETTING 1S FOR INFO'
                   : mode === 'create'
-                    ? 'SHARE THE ONLINE INVITE LINK SO FRIENDS ANYWHERE CAN HOP RIGHT IN'
+                    ? 'EDIT LOBBY RULES HERE · SHARE YOUR CODE OR INVITE LINK · LAUNCH WHEN READY'
                     : joinedWaitingInLobby
-                      ? 'CONNECTED TO HOST · YOU WILL LAUNCH ONTO THE EXPRESSWAY TOGETHER'
+                      ? 'WAITING IN PARTY LOBBY · PICK & TUNE YOUR CAR IN GARAGE WHILE HOST SETS UP'
                       : 'OPEN AN INVITE LINK, ENTER A ROOM CODE, OR PICK AN ACTIVE LOBBY'}
               </p>
             </div>
@@ -472,7 +477,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
           </button>
         </div>
 
-        {/* Live Admin Hover Tooltip Bar (Solo & Create Modes) */}
+        {/* Live Admin Hover Tip Strip (Solo & Create Modes) */}
         {isConfigMode && (
           <div
             className="px-4 py-1.5 bg-[#081326] border-b border-[#203354] flex items-center gap-2"
@@ -491,7 +496,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
             isFullPage ? 'max-w-[1440px] w-full mx-auto' : ''
           }`}
         >
-          {/* Split Party Codes Banner: 1. Localhost Code & 2. Render Online Code (Create Mode) */}
+          {/* Split Party Codes Banner (Create Mode) */}
           {mode === 'create' && (
             <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 bg-[#0f172a] border-2 border-[#253656] p-2.5">
               {/* 1. Localhost / Wi-Fi Code */}
@@ -517,12 +522,13 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     className="font-pixel text-[14px] sm:text-[15px] text-[#fde047] tracking-widest"
                     data-testid="hosted-room-code"
                   >
-                    {roomCode || 'SHU-0001'}
+                    {roomCode || 'CREATING...'}
                   </span>
                   <button
                     type="button"
+                    disabled={!roomCode}
                     onClick={() => copyText(roomCode, 'code')}
-                    className="pixel-btn px-2 py-1 font-pixel text-[6.5px] text-cyan-200 flex items-center gap-1"
+                    className="pixel-btn px-2 py-1 font-pixel text-[6.5px] text-cyan-200 flex items-center gap-1 disabled:opacity-40"
                     data-testid="copy-localhost-code"
                   >
                     {copiedField === 'code' ? (
@@ -563,7 +569,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     </span>
                   ) : (
                     <span className="font-retro text-[12px] text-slate-400">
-                      NO TUNNEL NEEDED
+                      ONLINE READY
                     </span>
                   )}
                 </div>
@@ -573,13 +579,14 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     className="font-pixel text-[14px] sm:text-[15px] text-[#fde047] tracking-widest"
                     data-testid="render-room-code"
                   >
-                    {roomCode || 'SHU-0001'}
+                    {roomCode || 'CREATING...'}
                   </span>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
+                      disabled={!roomCode}
                       onClick={() => copyText(roomCode, 'lan')}
-                      className="pixel-btn px-2 py-1 border-emerald-400 bg-[#0d2b20] font-pixel text-[6.5px] text-emerald-200 flex items-center gap-1"
+                      className="pixel-btn px-2 py-1 border-emerald-400 bg-[#0d2b20] font-pixel text-[6.5px] text-emerald-200 flex items-center gap-1 disabled:opacity-40"
                       data-testid="copy-render-code"
                     >
                       {copiedField === 'lan' ? (
@@ -617,7 +624,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                   </div>
                 </div>
                 <span className="font-retro text-[12px] text-slate-400 truncate mt-1">
-                  {shareInviteUrl ? shareInviteUrl : 'FRIENDS OPEN YOUR RENDER URL & ENTER THIS CODE'}
+                  {shareInviteUrl ? shareInviteUrl : 'FRIENDS OPEN YOUR URL & ENTER THIS CODE'}
                 </span>
               </div>
 
@@ -645,14 +652,14 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
             <div className={`grid grid-cols-1 lg:grid-cols-12 gap-3 ${!canEdit ? 'opacity-80' : ''}`}>
               {/* Left Column: Map + Live Map Preview + Game Mode + Weather */}
               <div className="lg:col-span-7 space-y-3">
-                {/* Map Selection + Interactive Hover Map Preview */}
+                {/* Map Selection */}
                 <div className="bg-[#0e1525] border border-[#24324d] p-3 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="font-pixel text-[8px] text-[#38bdf8] tracking-widest">
                       EXPRESSWAY MAP (HOVER TO PREVIEW)
                     </span>
                     <span className="font-retro text-[12.5px] text-amber-300">
-                      OVER-AND-UNDER FLYOVERS
+                      JCT FORKS · CONSTRUCTION · TUNNELS
                     </span>
                   </div>
 
@@ -661,44 +668,44 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                       const m = MAP_PRESETS[mId];
                       const active = settings.mapId === mId;
                       return (
-                        <button
-                          key={mId}
-                          type="button"
-                          disabled={!canEdit}
-                          onMouseEnter={() => {
-                            setHoveredMapId(mId);
-                            setHoverTip(`MAP — ${m.label}: ${m.description}`);
-                          }}
-                          onMouseLeave={() => setHoveredMapId(null)}
-                          onFocus={() => setHoveredMapId(mId)}
-                          onClick={() => applyPatch({ mapId: mId })}
-                          className={`text-left px-2 py-1.5 border-2 transition-colors ${
-                            active
-                              ? 'border-[#38bdf8] bg-[#162847] text-white'
-                              : 'border-[#212d45] bg-[#090e1a] text-slate-300 hover:border-slate-400'
-                          } disabled:cursor-not-allowed`}
-                          data-testid={`map-btn-${mId}`}
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className="w-2 h-2 shrink-0"
-                              style={{ backgroundColor: m.accent }}
-                            />
-                            <span className="font-pixel text-[7px] truncate">{m.shortLabel}</span>
-                          </div>
-                          <div className="font-retro text-[12px] text-slate-400 leading-tight mt-0.5 truncate">
-                            {m.subtitle}
-                          </div>
-                        </button>
+                        <SettingTooltip key={mId} text={`${m.label}: ${m.description}`}>
+                          <button
+                            type="button"
+                            disabled={!canEdit}
+                            onMouseEnter={() => {
+                              setHoveredMapId(mId);
+                              setHoverTip(`MAP — ${m.label}: ${m.description}`);
+                            }}
+                            onMouseLeave={() => setHoveredMapId(null)}
+                            onFocus={() => setHoveredMapId(mId)}
+                            onClick={() => applyPatch({ mapId: mId })}
+                            className={`w-full text-left px-2 py-1.5 border-2 transition-colors ${
+                              active
+                                ? 'border-[#38bdf8] bg-[#162847] text-white'
+                                : 'border-[#212d45] bg-[#090e1a] text-slate-300 hover:border-slate-400'
+                            } disabled:cursor-not-allowed`}
+                            data-testid={`map-btn-${mId}`}
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className="w-2 h-2 shrink-0"
+                                style={{ backgroundColor: m.accent }}
+                              />
+                              <span className="font-pixel text-[7px] truncate">{m.shortLabel}</span>
+                            </div>
+                            <div className="font-retro text-[12px] text-slate-400 leading-tight mt-0.5 truncate">
+                              {m.subtitle}
+                            </div>
+                          </button>
+                        </SettingTooltip>
                       );
                     })}
                   </div>
 
-                  {/* Live Illustrated Map Preview Card */}
                   <MapPreviewCard mapId={previewMapId} />
                 </div>
 
-                {/* Game Modes (including BOTH Cops & Robbers AI Patrol & Player Cop!) */}
+                {/* Game Modes + Mode-Specific Cops & Robbers Toggles */}
                 <div className="bg-[#0e1525] border border-[#24324d] p-3">
                   <div className="flex items-center justify-between mb-2">
                     <span className="font-pixel text-[8px] text-[#fde047] tracking-widest">
@@ -710,61 +717,115 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                       const gm = GAME_MODES[gmId];
                       const active = settings.gameMode === gmId;
                       return (
-                        <button
-                          key={gmId}
-                          type="button"
-                          disabled={!canEdit}
-                          onMouseEnter={() => setHoverTip(`MODE — ${gm.label}: ${gm.summary}`)}
-                          onClick={() => applyPatch({ gameMode: gmId })}
-                          className={`text-left px-2 py-1.5 border-2 transition-colors ${
-                            active
-                              ? 'border-[#fde047] bg-[#2a2210] text-white'
-                              : 'border-[#212d45] bg-[#090e1a] text-slate-300 hover:border-slate-500'
-                          } disabled:cursor-not-allowed`}
-                          data-testid={`mode-btn-${gmId}`}
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="font-pixel text-[6.5px] truncate">{gm.shortLabel}</span>
-                            <span
-                              className="w-2 h-2 shrink-0"
-                              style={{ backgroundColor: gm.accent }}
-                            />
-                          </div>
-                          <div className="font-retro text-[11.5px] text-slate-400 leading-none mt-1">
-                            {gm.durationSec > 0
-                              ? `${Math.floor(gm.durationSec / 60)}M MATCH`
-                              : 'UNLIMITED'}
-                          </div>
-                        </button>
+                        <SettingTooltip key={gmId} text={`${gm.label}: ${gm.summary}`}>
+                          <button
+                            type="button"
+                            disabled={!canEdit}
+                            onMouseEnter={() => setHoverTip(`MODE — ${gm.label}: ${gm.summary}`)}
+                            onClick={() => applyPatch({ gameMode: gmId })}
+                            className={`w-full text-left px-2 py-1.5 border-2 transition-colors ${
+                              active
+                                ? 'border-[#fde047] bg-[#2a2210] text-white'
+                                : 'border-[#212d45] bg-[#090e1a] text-slate-300 hover:border-slate-500'
+                            } disabled:cursor-not-allowed`}
+                            data-testid={`mode-btn-${gmId}`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-pixel text-[6.5px] truncate">{gm.shortLabel}</span>
+                              <span
+                                className="w-2 h-2 shrink-0"
+                                style={{ backgroundColor: gm.accent }}
+                              />
+                            </div>
+                            <div className="font-retro text-[11.5px] text-slate-400 leading-none mt-1">
+                              {gm.durationSec > 0
+                                ? `${Math.floor(gm.durationSec / 60)}M MATCH`
+                                : 'UNLIMITED'}
+                            </div>
+                          </button>
+                        </SettingTooltip>
                       );
                     })}
                   </div>
 
-                  {/* Mode-specific Cops & Robbers Info Banner */}
+                  {/* AI Cops & Robbers: Static Patrol vs Escalating Wanted Heat (1★→5★) */}
                   {settings.gameMode === 'cops_robbers' && (
-                    <div className="mt-2.5 pt-2.5 border-t border-[#24324d]">
+                    <div
+                      className="mt-2.5 pt-2.5 border-t border-[#24324d] space-y-2"
+                      data-testid="ai-cop-heat-selector"
+                    >
                       <div className="flex items-center justify-between gap-2 bg-[#1e1014] border border-rose-500/60 px-2.5 py-1.5">
-                        <span className="font-pixel text-[6.5px] text-rose-300 flex items-center gap-1.5">
-                          <Shield className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                          AI PATROL: ALL HUMAN PLAYERS ARE OUTLAWS HUNTED BY KEISHICHO AI COPS!
+                        <span className="font-pixel text-[6.5px] text-rose-200 flex items-center gap-1.5">
+                          <Flame className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          AI POLICE PURSUIT STYLE · CAUGHT PLAYERS SPECTATE IN MULTIPLAYER
                         </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {AI_COP_HEAT_OPTIONS.map((opt) => {
+                          const active = (settings.aiCopHeatMode ?? 'escalating') === opt.id;
+                          return (
+                            <SettingTooltip key={opt.id} text={opt.tip}>
+                              <button
+                                type="button"
+                                disabled={!canEdit}
+                                onMouseEnter={() => setHoverTip(`AI POLICE HEAT (${opt.label}): ${opt.tip}`)}
+                                onClick={() => applyPatch({ aiCopHeatMode: opt.id })}
+                                className={`w-full py-2 px-2 border-2 font-pixel text-[6.5px] ${
+                                  active
+                                    ? 'border-amber-400 bg-[#2d180a] text-[#fde047]'
+                                    : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                                } disabled:cursor-not-allowed`}
+                                data-testid={`ai-heat-${opt.id}`}
+                              >
+                                {opt.label}
+                              </button>
+                            </SettingTooltip>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
 
+                  {/* PvP Cops & Robbers: Caught Players Turn into Cop vs Spectate */}
                   {settings.gameMode === 'cops_robbers_pvp' && (
-                    <div className="mt-2.5 pt-2.5 border-t border-[#24324d]">
+                    <div
+                      className="mt-2.5 pt-2.5 border-t border-[#24324d] space-y-2"
+                      data-testid="pvp-caught-mode-selector"
+                    >
                       <div className="flex items-center justify-between gap-2 bg-[#0c1f3a] border border-sky-400/70 px-2.5 py-1.5">
                         <span className="font-pixel text-[6.5px] text-sky-200 flex items-center gap-1.5">
                           <Shield className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                          PLAYER COP PVP: 1 RANDOM HUMAN IS DRAFTED AS COP · 10S ROBBER HEADSTART · +11 MPH COP PURSUIT EDGE!
+                          WHEN A ROBBER IS CAUGHT IN PVP:
                         </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {PVP_CAUGHT_OPTIONS.map((opt) => {
+                          const active = (settings.pvpCaughtMode ?? 'turn_cop') === opt.id;
+                          return (
+                            <SettingTooltip key={opt.id} text={opt.tip}>
+                              <button
+                                type="button"
+                                disabled={!canEdit}
+                                onMouseEnter={() => setHoverTip(`PVP CAUGHT RULE (${opt.label}): ${opt.tip}`)}
+                                onClick={() => applyPatch({ pvpCaughtMode: opt.id })}
+                                className={`w-full py-2 px-2 border-2 font-pixel text-[6.5px] ${
+                                  active
+                                    ? 'border-sky-400 bg-[#102b4f] text-white'
+                                    : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                                } disabled:cursor-not-allowed`}
+                                data-testid={`pvp-caught-${opt.id}`}
+                              >
+                                {opt.label}
+                              </button>
+                            </SettingTooltip>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
                 </div>
 
-                {/* Weather Selection (including Pitch-Black Dark Night!) */}
+                {/* Weather Selection */}
                 <div className="bg-[#0e1525] border border-[#24324d] p-2.5">
                   <span className="block font-pixel text-[7.5px] text-cyan-300 tracking-widest mb-1.5">
                     WEATHER &amp; NIGHT LIGHTING
@@ -773,37 +834,35 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     {WEATHER_ORDER.map((wId) => {
                       const wp = WEATHER_PRESETS[wId];
                       const active = settings.weather === wId;
+                      const tip =
+                        wId === 'pitch_black_night'
+                          ? 'Pitch-black midnight expressway lit by your headlights, 360° neon underglow, and traffic brake lights.'
+                          : `${wp.label}: Changes sky lighting, wet road grip/glow, rain intensity, and fog visibility.`;
                       return (
-                        <button
-                          key={wId}
-                          type="button"
-                          disabled={!canEdit}
-                          onMouseEnter={() =>
-                            setHoverTip(
-                              wId === 'pitch_black_night'
-                                ? 'DARK NIGHT: Pitch-black expressway lit primarily by your headlights, glowing neon underglow & brake lights!'
-                                : `WEATHER — ${wp.label}: Changes sky lighting, wet asphalt glow, rain density & fog.`
-                            )
-                          }
-                          onClick={() => applyPatch({ weather: wId })}
-                          className={`px-1.5 py-1.5 border text-center font-pixel text-[5.5px] ${
-                            active
-                              ? 'border-[#38bdf8] bg-[#162847] text-white'
-                              : 'border-[#24324d] bg-[#090e1a] text-slate-300 hover:text-white'
-                          } disabled:cursor-not-allowed`}
-                          data-testid={`lobby-weather-${wId}`}
-                        >
-                          {wp.shortLabel}
-                        </button>
+                        <SettingTooltip key={wId} text={tip}>
+                          <button
+                            type="button"
+                            disabled={!canEdit}
+                            onMouseEnter={() => setHoverTip(`WEATHER — ${tip}`)}
+                            onClick={() => applyPatch({ weather: wId })}
+                            className={`w-full px-1.5 py-1.5 border text-center font-pixel text-[5.5px] ${
+                              active
+                                ? 'border-[#38bdf8] bg-[#162847] text-white'
+                                : 'border-[#24324d] bg-[#090e1a] text-slate-300 hover:text-white'
+                            } disabled:cursor-not-allowed`}
+                            data-testid={`lobby-weather-${wId}`}
+                          >
+                            {wp.shortLabel}
+                          </button>
+                        </SettingTooltip>
                       );
                     })}
                   </div>
                 </div>
               </div>
 
-              {/* Right Column: Adaptive Traffic 2.0, Physics & Tune Mode, Bot Roster Customizer, Connected Players */}
+              {/* Right Column: Traffic, Physics & Rules, AI Bots, Roster */}
               <div className="lg:col-span-5 space-y-2.5">
-                {/* Traffic 2.0 Admin Panel */}
                 <div className="bg-[#0e1525] border border-[#24324d] p-2.5 space-y-2">
                   <span className="block font-pixel text-[7.5px] text-[#f97316] tracking-widest">
                     TRAFFIC 2.0 SYNCED ADMIN
@@ -813,20 +872,21 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     <div className="font-retro text-[12px] text-slate-400 mb-1">TRAFFIC DENSITY</div>
                     <div className="grid grid-cols-5 gap-1">
                       {DENSITY_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          disabled={!canEdit}
-                          onMouseEnter={() => setHoverTip(`DENSITY (${opt.label}): ${opt.tip}`)}
-                          onClick={() => applyPatch({ density: opt.id })}
-                          className={`py-1.5 border font-pixel text-[5.5px] ${
-                            settings.density === opt.id
-                              ? 'border-[#f97316] bg-[#331a0d] text-[#fde047]'
-                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
-                          } disabled:cursor-not-allowed`}
-                        >
-                          {opt.label}
-                        </button>
+                        <SettingTooltip key={opt.id} text={opt.tip}>
+                          <button
+                            type="button"
+                            disabled={!canEdit}
+                            onMouseEnter={() => setHoverTip(`DENSITY (${opt.label}): ${opt.tip}`)}
+                            onClick={() => applyPatch({ density: opt.id })}
+                            className={`w-full py-1.5 border font-pixel text-[5.5px] ${
+                              settings.density === opt.id
+                                ? 'border-[#f97316] bg-[#331a0d] text-[#fde047]'
+                                : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                            } disabled:cursor-not-allowed`}
+                          >
+                            {opt.label}
+                          </button>
+                        </SettingTooltip>
                       ))}
                     </div>
                   </div>
@@ -835,20 +895,21 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     <div className="font-retro text-[12px] text-slate-400 mb-1">NPC TRAFFIC SPEED</div>
                     <div className="grid grid-cols-4 gap-1">
                       {TRAFFIC_SPEED_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          disabled={!canEdit}
-                          onMouseEnter={() => setHoverTip(`TRAFFIC SPEED (${opt.label}): ${opt.tip}`)}
-                          onClick={() => applyPatch({ trafficSpeed: opt.id })}
-                          className={`py-1.5 border font-pixel text-[5.5px] ${
-                            settings.trafficSpeed === opt.id
-                              ? 'border-[#38bdf8] bg-[#162847] text-white'
-                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
-                          } disabled:cursor-not-allowed`}
-                        >
-                          {opt.label}
-                        </button>
+                        <SettingTooltip key={opt.id} text={opt.tip}>
+                          <button
+                            type="button"
+                            disabled={!canEdit}
+                            onMouseEnter={() => setHoverTip(`TRAFFIC SPEED (${opt.label}): ${opt.tip}`)}
+                            onClick={() => applyPatch({ trafficSpeed: opt.id })}
+                            className={`w-full py-1.5 border font-pixel text-[5.5px] ${
+                              settings.trafficSpeed === opt.id
+                                ? 'border-[#38bdf8] bg-[#162847] text-white'
+                                : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                            } disabled:cursor-not-allowed`}
+                          >
+                            {opt.label}
+                          </button>
+                        </SettingTooltip>
                       ))}
                     </div>
                   </div>
@@ -857,20 +918,21 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     <div className="font-retro text-[12px] text-slate-400 mb-1">DRIVER BEHAVIOR</div>
                     <div className="grid grid-cols-3 gap-1">
                       {TRAFFIC_PRESET_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          disabled={!canEdit}
-                          onMouseEnter={() => setHoverTip(`BEHAVIOR (${opt.label}): ${opt.tip}`)}
-                          onClick={() => applyPatch({ trafficPreset: opt.id })}
-                          className={`py-1.5 border font-pixel text-[6px] ${
-                            settings.trafficPreset === opt.id
-                              ? 'border-[#f97316] bg-[#331a0d] text-[#fde047]'
-                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
-                          } disabled:cursor-not-allowed`}
-                        >
-                          {opt.label}
-                        </button>
+                        <SettingTooltip key={opt.id} text={opt.tip}>
+                          <button
+                            type="button"
+                            disabled={!canEdit}
+                            onMouseEnter={() => setHoverTip(`BEHAVIOR (${opt.label}): ${opt.tip}`)}
+                            onClick={() => applyPatch({ trafficPreset: opt.id })}
+                            className={`w-full py-1.5 border font-pixel text-[6px] ${
+                              settings.trafficPreset === opt.id
+                                ? 'border-[#f97316] bg-[#331a0d] text-[#fde047]'
+                                : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                            } disabled:cursor-not-allowed`}
+                          >
+                            {opt.label}
+                          </button>
+                        </SettingTooltip>
                       ))}
                     </div>
                   </div>
@@ -881,47 +943,108 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                       ONCOMING TRAFFIC SIDE (CROSS CENTER BOLLARDS)
                     </div>
                     <div className="grid grid-cols-2 gap-1">
-                      <button
-                        type="button"
-                        disabled={!canEdit}
-                        onMouseEnter={() =>
-                          setHoverTip(
-                            'ONCOMING 2-LANE ON: Adds a 2-lane opposite-direction highway past the center bollards! Driving wrong-way awards 2.2x flow score!'
-                          )
-                        }
-                        onClick={() => applyPatch({ oncomingTraffic: true })}
-                        className={`py-1.5 border font-pixel text-[6px] ${
-                          settings.oncomingTraffic
-                            ? 'border-amber-400 bg-[#2e1e0c] text-amber-200'
-                            : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
-                        } disabled:cursor-not-allowed`}
-                        data-testid="lobby-oncoming-on"
-                      >
-                        ON · 2-LANE +2.2X
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!canEdit}
-                        onMouseEnter={() =>
-                          setHoverTip(
-                            'ONCOMING OFF: Classic one-way Shuto expressway without opposite-direction lanes.'
-                          )
-                        }
-                        onClick={() => applyPatch({ oncomingTraffic: false })}
-                        className={`py-1.5 border font-pixel text-[6px] ${
-                          !settings.oncomingTraffic
-                            ? 'border-[#38bdf8] bg-[#162847] text-white'
-                            : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
-                        } disabled:cursor-not-allowed`}
-                        data-testid="lobby-oncoming-off"
-                      >
-                        OFF · ONE-WAY
-                      </button>
+                      <SettingTooltip text="Adds a 2-lane opposite-direction highway past the center bollards. Driving wrong-way awards 2.2x flow score.">
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          onMouseEnter={() =>
+                            setHoverTip(
+                              'ONCOMING 2-LANE ON: Adds a 2-lane opposite-direction highway past the center bollards for 2.2x flow score!'
+                            )
+                          }
+                          onClick={() => applyPatch({ oncomingTraffic: true })}
+                          className={`w-full py-1.5 border font-pixel text-[6px] ${
+                            settings.oncomingTraffic
+                              ? 'border-amber-400 bg-[#2e1e0c] text-amber-200'
+                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                          } disabled:cursor-not-allowed`}
+                          data-testid="lobby-oncoming-on"
+                        >
+                          ON · 2-LANE +2.2X
+                        </button>
+                      </SettingTooltip>
+                      <SettingTooltip text="Classic one-way Shuto expressway with no opposite-direction traffic lanes.">
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          onMouseEnter={() =>
+                            setHoverTip(
+                              'ONCOMING OFF: Classic one-way Shuto expressway without opposite-direction lanes.'
+                            )
+                          }
+                          onClick={() => applyPatch({ oncomingTraffic: false })}
+                          className={`w-full py-1.5 border font-pixel text-[6px] ${
+                            !settings.oncomingTraffic
+                              ? 'border-[#38bdf8] bg-[#162847] text-white'
+                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                          } disabled:cursor-not-allowed`}
+                          data-testid="lobby-oncoming-off"
+                        >
+                          OFF · ONE-WAY
+                        </button>
+                      </SettingTooltip>
+                    </div>
+                  </div>
+
+                  {/* Road Separators / JCT Fork Splits & Construction Roadwork Toggles */}
+                  <div>
+                    <div className="font-retro text-[12px] text-cyan-300 mb-1">
+                      ROAD SEPARATORS, JCT SPLITS &amp; ROADWORK BLOCKS
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      <SettingTooltip text="Toggles 2-lane JCT highway fork splits and concrete center road separators ON or OFF across all maps.">
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          data-testid="lobby-road-splits-toggle"
+                          onMouseEnter={() =>
+                            setHoverTip(
+                              'JCT FORK SPLITS: Toggle center concrete road separators & 2-lane highway splits ON or OFF for everyone in the lobby.'
+                            )
+                          }
+                          onClick={() =>
+                            applyPatch({ roadSplitsEnabled: settings.roadSplitsEnabled === false })
+                          }
+                          className={`w-full py-1.5 px-1.5 border font-pixel text-[5.5px] flex items-center justify-between ${
+                            settings.roadSplitsEnabled !== false
+                              ? 'border-amber-400 bg-[#2d1e0c] text-amber-200'
+                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                          } disabled:cursor-not-allowed`}
+                        >
+                          <span>JCT SPLITS</span>
+                          <span>{settings.roadSplitsEnabled !== false ? 'ON' : 'OFF'}</span>
+                        </button>
+                      </SettingTooltip>
+                      <SettingTooltip text="Toggles highway construction roadwork zones (closed outer lane with cones, striped barricades & amber arrow trailers) ON or OFF.">
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          data-testid="lobby-roadwork-toggle"
+                          onMouseEnter={() =>
+                            setHoverTip(
+                              'ROADWORK ZONES: Toggle highway construction lane closures, cones & blinking arrow barricades ON or OFF.'
+                            )
+                          }
+                          onClick={() =>
+                            applyPatch({
+                              constructionZonesEnabled: settings.constructionZonesEnabled === false,
+                            })
+                          }
+                          className={`w-full py-1.5 px-1.5 border font-pixel text-[5.5px] flex items-center justify-between ${
+                            settings.constructionZonesEnabled !== false
+                              ? 'border-orange-400 bg-[#2f170b] text-orange-200'
+                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                          } disabled:cursor-not-allowed`}
+                        >
+                          <span>ROADWORK</span>
+                          <span>{settings.constructionZonesEnabled !== false ? 'ON' : 'OFF'}</span>
+                        </button>
+                      </SettingTooltip>
                     </div>
                   </div>
                 </div>
 
-                {/* Physics Tier + Tune Mode (Stock vs Tuned) + Car Class + Rules */}
+                {/* Physics Tier + Start Type + Tune Mode + Car Class + Rules */}
                 <div className="bg-[#0e1525] border border-[#24324d] p-2.5 space-y-2">
                   <span className="block font-pixel text-[7.5px] text-purple-300 tracking-widest">
                     PHYSICS, TUNING &amp; RULES
@@ -929,110 +1052,122 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
                   <div className="grid grid-cols-3 gap-1">
                     {PHYSICS_TIER_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        disabled={!canEdit}
-                        onMouseEnter={() => setHoverTip(`PHYSICS (${opt.label}): ${opt.tip}`)}
-                        onClick={() => applyPatch({ physicsTier: opt.id })}
-                        className={`py-1.5 border font-pixel text-[6px] ${
-                          settings.physicsTier === opt.id
-                            ? 'border-purple-400 bg-[#26143d] text-white'
-                            : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
-                        } disabled:cursor-not-allowed`}
-                      >
-                        {opt.label}
-                      </button>
+                      <SettingTooltip key={opt.id} text={opt.tip}>
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          onMouseEnter={() => setHoverTip(`PHYSICS (${opt.label}): ${opt.tip}`)}
+                          onClick={() => applyPatch({ physicsTier: opt.id })}
+                          className={`w-full py-1.5 border font-pixel text-[6px] ${
+                            settings.physicsTier === opt.id
+                              ? 'border-purple-400 bg-[#26143d] text-white'
+                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                          } disabled:cursor-not-allowed`}
+                        >
+                          {opt.label}
+                        </button>
+                      </SettingTooltip>
                     ))}
                   </div>
 
-                  {/* ROLLING START vs STARTING LINE Toggle */}
                   <div className="grid grid-cols-2 gap-1">
                     {START_TYPE_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        disabled={!canEdit}
-                        data-testid={`start-type-${opt.id}`}
-                        onMouseEnter={() => setHoverTip(`START TYPE (${opt.label}): ${opt.tip}`)}
-                        onClick={() => applyPatch({ startType: opt.id })}
-                        className={`py-1.5 border font-pixel text-[6px] ${
-                          (settings.startType ?? 'rolling') === opt.id
-                            ? 'border-emerald-400 bg-[#0d2e26] text-white'
-                            : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
-                        } disabled:cursor-not-allowed`}
-                      >
-                        {opt.label}
-                      </button>
+                      <SettingTooltip key={opt.id} text={opt.tip}>
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          data-testid={`start-type-${opt.id}`}
+                          onMouseEnter={() => setHoverTip(`START TYPE (${opt.label}): ${opt.tip}`)}
+                          onClick={() => applyPatch({ startType: opt.id })}
+                          className={`w-full py-1.5 border font-pixel text-[6px] ${
+                            (settings.startType ?? 'rolling') === opt.id
+                              ? 'border-emerald-400 bg-[#0d2e26] text-white'
+                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                          } disabled:cursor-not-allowed`}
+                        >
+                          {opt.label}
+                        </button>
+                      </SettingTooltip>
                     ))}
                   </div>
 
-                  {/* STOCK ONLY vs CUSTOM TUNES Toggle */}
                   <div className="grid grid-cols-2 gap-1">
                     {TUNE_MODE_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        disabled={!canEdit}
-                        onMouseEnter={() => setHoverTip(`TUNE POLICY (${opt.label}): ${opt.tip}`)}
-                        onClick={() => applyPatch({ tuneMode: opt.id })}
-                        className={`py-1.5 border font-pixel text-[6px] ${
-                          settings.tuneMode === opt.id
-                            ? 'border-amber-400 bg-[#2e200b] text-amber-200'
-                            : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
-                        } disabled:cursor-not-allowed`}
-                        data-testid={`tune-mode-${opt.id}`}
-                      >
-                        {opt.label}
-                      </button>
+                      <SettingTooltip key={opt.id} text={opt.tip}>
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          onMouseEnter={() => setHoverTip(`TUNE POLICY (${opt.label}): ${opt.tip}`)}
+                          onClick={() => applyPatch({ tuneMode: opt.id })}
+                          className={`w-full py-1.5 border font-pixel text-[6px] ${
+                            settings.tuneMode === opt.id
+                              ? 'border-amber-400 bg-[#2e200b] text-amber-200'
+                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                          } disabled:cursor-not-allowed`}
+                          data-testid={`tune-mode-${opt.id}`}
+                        >
+                          {opt.label}
+                        </button>
+                      </SettingTooltip>
                     ))}
                   </div>
 
                   <div className="grid grid-cols-3 gap-1">
                     {CLASS_FILTER_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        disabled={!canEdit}
-                        onMouseEnter={() => setHoverTip(`CAR CLASS (${opt.label}): ${opt.tip}`)}
-                        onClick={() => applyPatch({ carClassFilter: opt.id })}
-                        className={`py-1 border font-pixel text-[5.5px] ${
-                          settings.carClassFilter === opt.id
-                            ? 'border-emerald-400 bg-[#102e24] text-emerald-200'
-                            : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
-                        } disabled:cursor-not-allowed`}
-                      >
-                        {opt.label}
-                      </button>
+                      <SettingTooltip key={opt.id} text={opt.tip}>
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          onMouseEnter={() => setHoverTip(`CAR CLASS (${opt.label}): ${opt.tip}`)}
+                          onClick={() => applyPatch({ carClassFilter: opt.id })}
+                          className={`w-full py-1 border font-pixel text-[5.5px] ${
+                            settings.carClassFilter === opt.id
+                              ? 'border-emerald-400 bg-[#102e24] text-emerald-200'
+                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                          } disabled:cursor-not-allowed`}
+                        >
+                          {opt.label}
+                        </button>
+                      </SettingTooltip>
                     ))}
                   </div>
 
-                  {/* Rule Toggles */}
                   <div className="grid grid-cols-3 gap-1">
                     {RULE_TOGGLES.map((toggle) => {
-                      const val = settings[toggle.key];
+                      const isMpRestricted =
+                        mode === 'create' &&
+                        (toggle.key === 'passiveModeAllowed' || toggle.key === 'allowCarSwitch');
+                      const val = isMpRestricted ? false : settings[toggle.key];
+                      const effectiveTip = isMpRestricted
+                        ? `${toggle.label} is strictly disabled in Multiplayer matches so every driver plays on equal solid-collision rules.`
+                        : toggle.tip;
                       return (
-                        <button
-                          key={toggle.key}
-                          type="button"
-                          disabled={!canEdit}
-                          onMouseEnter={() => setHoverTip(`${toggle.label}: ${toggle.tip}`)}
-                          onClick={() => applyPatch({ [toggle.key]: !val })}
-                          className={`px-1.5 py-1.5 border flex flex-col items-center justify-center font-pixel text-[5.5px] gap-0.5 ${
-                            val
-                              ? 'border-emerald-500/80 bg-[#102920] text-emerald-200'
-                              : 'border-[#24324d] bg-[#090e1a] text-slate-500'
-                          } disabled:cursor-not-allowed`}
-                        >
-                          <span>{toggle.label}</span>
-                          <span className="text-[5px]">{val ? 'ON' : 'OFF'}</span>
-                        </button>
+                        <SettingTooltip key={toggle.key} text={effectiveTip}>
+                          <button
+                            type="button"
+                            disabled={!canEdit || isMpRestricted}
+                            onMouseEnter={() => setHoverTip(`${toggle.label}: ${effectiveTip}`)}
+                            onClick={() => {
+                              if (!isMpRestricted) applyPatch({ [toggle.key]: !val });
+                            }}
+                            className={`w-full px-1.5 py-1.5 border flex flex-col items-center justify-center font-pixel text-[5.5px] gap-0.5 ${
+                              val
+                                ? 'border-emerald-500/80 bg-[#102920] text-emerald-200'
+                                : 'border-[#24324d] bg-[#090e1a] text-slate-500'
+                            } disabled:cursor-not-allowed disabled:opacity-60`}
+                          >
+                            <span>{toggle.label}</span>
+                            <span className="text-[5px]">
+                              {isMpRestricted ? 'SOLO ONLY' : val ? 'ON' : 'OFF'}
+                            </span>
+                          </button>
+                        </SettingTooltip>
                       );
                     })}
                   </div>
                 </div>
 
-                {/* Customizable AI Bot Count (0..6) & Per-Bot Difficulty */}
+                {/* AI Bots Customizer */}
                 <div className="bg-[#0e1525] border border-[#24324d] p-2.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-pixel text-[7.5px] text-emerald-300 flex items-center gap-1.5">
@@ -1040,40 +1175,50 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                       AI BOTS ({effectiveBotCount}/6)
                     </span>
                     <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={!canEdit || effectiveBotCount >= 6}
-                        data-testid="add-bot-btn"
-                        onMouseEnter={() =>
-                          setHoverTip('ADD BOT: Add an AI rival driver to the grid (up to 6 bots).')
-                        }
-                        onClick={addBot}
-                        className="px-2 h-5 border border-emerald-500/70 bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-200 font-pixel text-[5.5px] disabled:opacity-40 disabled:cursor-not-allowed"
-                      >
-                        + ADD BOT
-                      </button>
-                      {[0, 1, 2, 3, 4, 5, 6].map((n) => (
+                      <SettingTooltip text="Add an AI rival driver to the expressway grid (up to 6 bots).">
                         <button
-                          key={n}
                           type="button"
-                          disabled={!canEdit}
+                          disabled={!canEdit || effectiveBotCount >= 6}
+                          data-testid="add-bot-btn"
                           onMouseEnter={() =>
-                            setHoverTip(
-                              n === 0
-                                ? '0 BOTS: Pure human players only on the expressway.'
-                                : `${n} AI BOTS: Realistic rivals you can race, draft, overtake & ram!`
-                            )
+                            setHoverTip('ADD BOT: Add an AI rival driver to the grid (up to 6 bots).')
                           }
-                          onClick={() => setBotCount(n)}
-                          className={`w-5 h-5 border font-pixel text-[6.5px] ${
-                            effectiveBotCount === n
-                              ? 'border-emerald-400 bg-[#102e24] text-emerald-200'
-                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
-                          } disabled:cursor-not-allowed`}
-                          data-testid={`bot-count-${n}`}
+                          onClick={addBot}
+                          className="px-2 h-5 border border-emerald-500/70 bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-200 font-pixel text-[5.5px] disabled:opacity-40 disabled:cursor-not-allowed"
                         >
-                          {n}
+                          + ADD
                         </button>
+                      </SettingTooltip>
+                      {[0, 1, 2, 3, 4, 5, 6].map((n) => (
+                        <SettingTooltip
+                          key={n}
+                          text={
+                            n === 0
+                              ? 'Pure human drivers only on the expressway.'
+                              : `Spawn ${n} AI rival cars you can race, slipstream, and overtake.`
+                          }
+                        >
+                          <button
+                            type="button"
+                            disabled={!canEdit}
+                            onMouseEnter={() =>
+                              setHoverTip(
+                                n === 0
+                                  ? '0 BOTS: Pure human players only on the expressway.'
+                                  : `${n} AI BOTS: Realistic rivals you can race, draft, overtake & ram!`
+                              )
+                            }
+                            onClick={() => setBotCount(n)}
+                            className={`w-5 h-5 border font-pixel text-[6.5px] ${
+                              effectiveBotCount === n
+                                ? 'border-emerald-400 bg-[#102e24] text-emerald-200'
+                                : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                            } disabled:cursor-not-allowed`}
+                            data-testid={`bot-count-${n}`}
+                          >
+                            {n}
+                          </button>
+                        </SettingTooltip>
                       ))}
                     </div>
                   </div>
@@ -1099,24 +1244,25 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                               {BOT_DIFFICULTIES.map((d) => {
                                 const active = curDiff === d.id;
                                 return (
-                                  <button
-                                    key={d.id}
-                                    type="button"
-                                    disabled={!canEdit}
-                                    data-testid={`bot-${idx}-diff-${d.id}`}
-                                    onMouseEnter={() =>
-                                      setHoverTip(`BOT #${idx + 1} ${botName} (${d.label}): ${d.tip}`)
-                                    }
-                                    onClick={() => setBotDifficultyAt(idx, d.id)}
-                                    className={`py-0.5 border font-pixel text-[5.5px] ${
-                                      active
-                                        ? 'bg-[#17233b] text-white'
-                                        : 'border-[#1d2a44] bg-[#060912] text-slate-500 hover:text-slate-200'
-                                    } disabled:cursor-not-allowed`}
-                                    style={active ? { borderColor: d.color, color: d.color } : undefined}
-                                  >
-                                    {d.label}
-                                  </button>
+                                  <SettingTooltip key={d.id} text={`${botName} (${d.label}): ${d.tip}`}>
+                                    <button
+                                      type="button"
+                                      disabled={!canEdit}
+                                      data-testid={`bot-${idx}-diff-${d.id}`}
+                                      onMouseEnter={() =>
+                                        setHoverTip(`BOT #${idx + 1} ${botName} (${d.label}): ${d.tip}`)
+                                      }
+                                      onClick={() => setBotDifficultyAt(idx, d.id)}
+                                      className={`w-full py-0.5 border font-pixel text-[5.5px] ${
+                                        active
+                                          ? 'bg-[#17233b] text-white'
+                                          : 'border-[#1d2a44] bg-[#060912] text-slate-500 hover:text-slate-200'
+                                      } disabled:cursor-not-allowed`}
+                                      style={active ? { borderColor: d.color, color: d.color } : undefined}
+                                    >
+                                      {d.label}
+                                    </button>
+                                  </SettingTooltip>
                                 );
                               })}
                             </div>
@@ -1124,9 +1270,6 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                               type="button"
                               disabled={!canEdit}
                               data-testid={`remove-bot-${idx}`}
-                              onMouseEnter={() =>
-                                setHoverTip(`REMOVE BOT #${idx + 1} (${botName}) from the lobby grid.`)
-                              }
                               onClick={() => removeBotAt(idx)}
                               className="w-5 h-5 flex items-center justify-center border border-[#2b3957] bg-[#060912] hover:border-rose-400 hover:text-rose-300 text-slate-400 font-pixel text-[7px] shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
                               title={`Remove ${botName}`}
@@ -1140,7 +1283,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                   )}
                 </div>
 
-                {/* Live Connected Players Roster (Create Wi-Fi Mode only) */}
+                {/* Live Connected Players Roster (Create Mode) */}
                 {mode === 'create' && (
                   <div className="bg-[#0e1525] border border-[#24324d] p-2">
                     <div className="flex items-center justify-between mb-1">
@@ -1155,7 +1298,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                             className="font-pixel text-[6px] text-cyan-200 hover:text-white border border-[#2d4066] px-1.5 py-0.5 flex items-center gap-1"
                           >
                             <Wrench className="w-2.5 h-2.5" />
-                            PICK CAR
+                            PICK / TUNE CAR
                           </button>
                         )}
                         <span className="font-retro text-[12px] text-cyan-300">
@@ -1163,7 +1306,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                         </span>
                       </div>
                     </div>
-                    <div className="space-y-0.5 max-h-[62px] overflow-y-auto">
+                    <div className="space-y-0.5 max-h-[68px] overflow-y-auto">
                       {racers.length === 0 ? (
                         <div className="font-retro text-[13px] text-slate-300 flex items-center justify-between px-1.5 py-0.5 bg-[#090e1a]">
                           <span>[HOST] {playerName}</span>
@@ -1180,13 +1323,15 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                               {r.isHost ? ' ★' : ''}
                             </span>
                             <span className="text-[11px] text-slate-400 uppercase">
-                              {r.role === 'cop'
-                                ? 'COP'
-                                : r.role === 'robber'
-                                  ? 'OUTLAW'
-                                  : r.isBot
-                                    ? `AI·${(r.botDifficulty ?? 'street').toUpperCase()}`
-                                    : 'RACER'}
+                              {r.inLobby
+                                ? 'IN LOBBY'
+                                : r.role === 'cop'
+                                  ? 'COP'
+                                  : r.role === 'robber'
+                                    ? 'OUTLAW'
+                                    : r.isBot
+                                      ? `AI·${(r.botDifficulty ?? 'street').toUpperCase()}`
+                                      : 'RACING'}
                             </span>
                           </div>
                         ))
@@ -1198,17 +1343,17 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
             </div>
           )}
 
-          {/* JOIN MODE: INVITE WAITING ROOM OR CODE INPUT + ACTIVE LOBBIES */}
+          {/* JOIN MODE: WAITING PARTY LOBBY FOR NON-ADMIN PLAYERS (Read-Only Map/Mode + Player List + Garage Access) */}
           {mode === 'join' && joinedWaitingInLobby ? (
             <div className="space-y-3" data-testid="synced-lobby-waiting">
-              <div className="bg-[#0e1525] border-2 border-[#38bdf8] p-4 space-y-3">
+              <div className="bg-[#0e1525] border-2 border-[#38bdf8] p-4 space-y-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="font-pixel text-[10px] text-[#fde047] tracking-wider">
-                      CONNECTED TO {roomCode}
+                    <div className="font-pixel text-[10.5px] text-[#fde047] tracking-wider">
+                      PARTY LOBBY · {roomCode}
                     </div>
                     <div className="font-retro text-[15px] text-cyan-200 mt-0.5">
-                      WAITING FOR HOST TO LAUNCH THE EXPRESSWAY...
+                      HOST CONTROLS MATCH SETTINGS · PICK, PAINT &amp; TUNE YOUR CAR WHILE WAITING
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -1216,17 +1361,18 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                       <button
                         type="button"
                         onClick={onOpenGarage}
-                        className="pixel-btn px-3 py-1.5 font-pixel text-[7px] text-cyan-200 flex items-center gap-1.5"
+                        className="pixel-btn pixel-btn-primary px-4 py-2 font-pixel text-[8px] text-white flex items-center gap-1.5"
+                        data-testid="waiting-lobby-garage-btn"
                       >
-                        <Wrench className="w-3 h-3" />
-                        CHANGE CAR
+                        <Wrench className="w-3.5 h-3.5" />
+                        GARAGE · PICK &amp; TUNE CAR
                       </button>
                     )}
                     {shareInviteUrl && (
                       <button
                         type="button"
                         onClick={() => copyText(shareInviteUrl, 'url')}
-                        className="pixel-btn px-3 py-1.5 border-emerald-400 font-pixel text-[7px] text-emerald-200 flex items-center gap-1.5"
+                        className="pixel-btn px-3 py-2 border-emerald-400 font-pixel text-[7px] text-emerald-200 flex items-center gap-1.5"
                       >
                         <Link2 className="w-3 h-3" />
                         {copiedField === 'url' ? 'COPIED!' : 'SHARE LINK'}
@@ -1235,59 +1381,66 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                   </div>
                 </div>
 
-                {/* Live Host Settings Summary */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-[#080d18] border border-[#24324d] p-2.5">
-                  <div>
-                    <div className="font-pixel text-[6px] text-slate-400">MAP</div>
-                    <div className="font-pixel text-[7.5px] text-white mt-0.5">
-                      {MAP_PRESETS[settings.mapId]?.shortLabel ?? settings.mapId}
-                    </div>
+                {/* Read-Only Active Map Preview + Match Info */}
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                  <div className="md:col-span-5">
+                    <MapPreviewCard mapId={settings.mapId} />
                   </div>
-                  <div>
-                    <div className="font-pixel text-[6px] text-slate-400">MODE</div>
-                    <div className="font-pixel text-[7.5px] text-[#fde047] mt-0.5">
-                      {activeModeMeta.shortLabel}
+                  <div className="md:col-span-7 flex flex-col justify-between gap-2.5">
+                    <div className="grid grid-cols-2 gap-2 bg-[#080d18] border border-[#24324d] p-3">
+                      <div>
+                        <div className="font-pixel text-[6px] text-slate-400">EXPRESSWAY MAP</div>
+                        <div className="font-pixel text-[8px] text-white mt-0.5">
+                          {MAP_PRESETS[settings.mapId]?.label ?? settings.mapId}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="font-pixel text-[6px] text-slate-400">GAME MODE</div>
+                        <div className="font-pixel text-[8px] text-[#fde047] mt-0.5">
+                          {activeModeMeta.label}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="font-pixel text-[6px] text-slate-400">WEATHER</div>
+                        <div className="font-pixel text-[7.5px] text-cyan-200 mt-0.5">
+                          {WEATHER_PRESETS[settings.weather]?.label ?? settings.weather}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="font-pixel text-[6px] text-slate-400">TUNING POLICY</div>
+                        <div className="font-pixel text-[7.5px] text-amber-200 mt-0.5">
+                          {settings.tuneMode === 'stock' ? 'STOCK ONLY' : 'CUSTOM TUNES'}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                  <div>
-                    <div className="font-pixel text-[6px] text-slate-400">WEATHER</div>
-                    <div className="font-pixel text-[7.5px] text-cyan-200 mt-0.5">
-                      {WEATHER_PRESETS[settings.weather]?.shortLabel ?? settings.weather}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="font-pixel text-[6px] text-slate-400">TRAFFIC</div>
-                    <div className="font-pixel text-[7.5px] text-orange-200 mt-0.5">
-                      {DENSITY_OPTIONS.find((d) => d.id === settings.density)?.label ?? settings.density}
-                    </div>
-                  </div>
-                </div>
 
-                {/* Live Roster */}
-                <div className="bg-[#080d18] border border-[#24324d] p-2.5">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="font-pixel text-[7px] text-emerald-300">
-                      DRIVERS IN LOBBY ({Math.max(1, humanRacers.length)}/8 HUMANS · +{effectiveBotCount} BOTS)
-                    </span>
-                    <span className="font-retro text-[13px] text-slate-400 animate-pulse">
-                      SYNCED WITH HOST
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                    {racers.map((r) => (
-                      <div
-                        key={r.id}
-                        className="font-retro text-[14px] flex items-center justify-between px-2 py-1 bg-[#0d1426] border border-[#1d2b44]"
-                      >
-                        <span className="truncate" style={{ color: r.tagColor }}>
-                          {r.id === selfId ? '[YOU]' : `[P${r.slot}]`} {r.name}
-                          {r.isHost ? ' ★ HOST' : ''}
+                    {/* Live Party Players List */}
+                    <div className="bg-[#080d18] border border-[#24324d] p-2.5 flex-1">
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="font-pixel text-[7px] text-emerald-300">
+                          PLAYERS IN LOBBY ({Math.max(1, humanRacers.length)}/8 HUMANS · +{effectiveBotCount} BOTS)
                         </span>
-                        <span className="text-[12px] text-slate-400">
-                          {r.isBot ? 'AI RIVAL' : r.inLobby ? 'READY' : 'RACING'}
+                        <span className="font-retro text-[13px] text-slate-400 animate-pulse">
+                          SYNCED WITH HOST
                         </span>
                       </div>
-                    ))}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-[140px] overflow-y-auto">
+                        {racers.map((r) => (
+                          <div
+                            key={r.id}
+                            className="font-retro text-[14px] flex items-center justify-between px-2 py-1 bg-[#0d1426] border border-[#1d2b44]"
+                          >
+                            <span className="truncate" style={{ color: r.tagColor }}>
+                              {r.id === selfId ? '[YOU]' : `[P${r.slot}]`} {r.name}
+                              {r.isHost ? ' ★ HOST' : ''}
+                            </span>
+                            <span className="text-[12px] text-slate-400">
+                              {r.isBot ? 'AI RIVAL' : r.inLobby ? 'WAITING' : 'RACING'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1310,7 +1463,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                 </div>
               )}
 
-              {/* Invite Preview + Driver Profile (shown prominently when joining via ?room= link or typed code!) */}
+              {/* Invite Preview */}
               {invitePreview && (
                 <div
                   className={`p-3.5 border-2 ${
@@ -1357,7 +1510,6 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                         </div>
                       </div>
 
-                      {/* Driver Tag & Quick Garage right in Invite Card */}
                       <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
                         <div className="flex-1">
                           <label className="block font-pixel text-[6.5px] text-slate-300 mb-1">

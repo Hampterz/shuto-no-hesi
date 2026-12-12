@@ -36,9 +36,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   bestScore,
   wsConnected,
   connectedCount,
-  publicOrigin = '',
-  tunnelStarting = false,
-  onStartOnlineTunnel,
   onOpenCreateLobby,
   onOpenJoinLobby,
   onOpenSoloSetup,
@@ -49,6 +46,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const preset = PLAYER_CAR_PRESETS[customization.model] ?? PLAYER_CAR_PRESETS.rx7_yellow;
   const modeMeta = GAME_MODES[settings.gameMode] ?? GAME_MODES.endless;
   const mapMeta = MAP_PRESETS[settings.mapId] ?? MAP_PRESETS.shuto_c1;
+  const inActiveLobby = Boolean(roomCode && roomCode.trim().length > 0);
 
   const isLocalHostOrigin =
     typeof window !== 'undefined' &&
@@ -57,15 +55,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(window.location.hostname));
 
   const copyPartyCode = (target: 'local' | 'render') => {
-    const code = roomCode || 'SHU-0001';
-    navigator.clipboard?.writeText(code).catch(() => {});
+    if (!inActiveLobby) return;
+    navigator.clipboard?.writeText(roomCode).catch(() => {});
     setCopiedTarget(target);
     window.setTimeout(() => setCopiedTarget((prev) => (prev === target ? null : prev)), 1600);
   };
 
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-start p-4 sm:p-7 md:p-10 pointer-events-none">
-      {/* Subtle left-side scrim so live 3D Shuto highway & customized JDM car shine on the right */}
+      {/* Subtle left-side scrim so live 3D Shuto highway & customized car shine on the right */}
       <div
         className="absolute inset-0 pointer-events-none"
         style={{
@@ -79,11 +77,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         <div>
           <div className="inline-flex items-center gap-2 px-2.5 py-1 bg-[#0a0f1c]/90 border border-[#2c3b5c] mb-2">
             <Wifi
-              className={`w-3.5 h-3.5 ${wsConnected ? 'text-emerald-400' : 'text-amber-400'}`}
+              className={`w-3.5 h-3.5 ${wsConnected ? 'text-emerald-400' : 'text-cyan-400'}`}
             />
             <span className="font-pixel text-[7.5px] tracking-widest text-cyan-300">
-              {wsConnected
-                ? `ONLINE & LAN READY · ${connectedCount} ON EXPRESSWAY`
+              {inActiveLobby && wsConnected
+                ? `LOBBY ${roomCode} · ${connectedCount} CONNECTED`
                 : 'SHUTO EXPRESSWAY // ONLINE & LAN EDITION'}
             </span>
           </div>
@@ -98,7 +96,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <span className="block text-[#38bdf8]">NO HESI</span>
           </h1>
           <p className="font-retro text-[17px] text-slate-300 mt-1 tracking-wide">
-            MIDNIGHT TOKYO TRAFFIC WEAVING · ONLINE INVITE LINKS &amp; SERIES 7 MODES
+            MIDNIGHT TOKYO TRAFFIC WEAVING · JCT FORKS · ESCALATING POLICE HEAT
           </p>
         </div>
 
@@ -151,8 +149,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   {preset.name}
                 </div>
                 <div className="font-retro text-[13.5px] text-slate-400 truncate">
-                  {customization.drivetrain} · {customization.livery.toUpperCase()} ·{' '}
-                  {customization.spoiler.toUpperCase()}
+                  {customization.drivetrain} · {customization.stance.toUpperCase()} ·{' '}
+                  {customization.underglowHex === 'none' ? 'NO GLOW' : 'UNDERGLOW ON'}
                 </div>
               </div>
             </div>
@@ -167,7 +165,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </button>
           </div>
 
-          {/* Local Wi-Fi Multiplayer Primary Buttons: CREATE LOBBY & JOIN LOBBY */}
+          {/* Multiplayer Primary Buttons: CREATE LOBBY & JOIN LOBBY */}
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -222,80 +220,82 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </button>
           </div>
 
-          {/* Split Party Codes: 1. Localhost Code & 2. Render Online Code */}
-          <div className="grid grid-cols-2 gap-2" data-testid="home-party-codes">
-            <div
-              className={`bg-[#070d19] border p-2 space-y-1 ${
-                isLocalHostOrigin ? 'border-cyan-400/70' : 'border-[#243757]'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span className="font-pixel text-[6px] text-cyan-300 flex items-center gap-1">
-                  <Wifi className="w-3 h-3" />
-                  LOCALHOST
-                </span>
-                {isLocalHostOrigin && (
-                  <span className="px-1 py-0.5 bg-cyan-950 border border-cyan-500/60 font-pixel text-[5px] text-cyan-200">
-                    ACTIVE
+          {/* Active Party Codes (ONLY shown when user has explicitly created/joined a lobby!) */}
+          {inActiveLobby && (
+            <div className="grid grid-cols-2 gap-2" data-testid="home-party-codes">
+              <div
+                className={`bg-[#070d19] border p-2 space-y-1 ${
+                  isLocalHostOrigin ? 'border-cyan-400/70' : 'border-[#243757]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-pixel text-[6px] text-cyan-300 flex items-center gap-1">
+                    <Wifi className="w-3 h-3" />
+                    LOCALHOST
                   </span>
-                )}
+                  {isLocalHostOrigin && (
+                    <span className="px-1 py-0.5 bg-cyan-950 border border-cyan-500/60 font-pixel text-[5px] text-cyan-200">
+                      ACTIVE
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span
+                    className="font-pixel text-[10px] text-[#fde047] tracking-wider truncate"
+                    data-testid="home-localhost-code"
+                  >
+                    {roomCode}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyPartyCode('local')}
+                    className="pixel-btn px-1.5 py-0.5 border-cyan-400/70 bg-[#0d1e33] font-pixel text-[5.5px] text-cyan-200 shrink-0 flex items-center gap-1"
+                    data-testid="home-copy-local-code"
+                  >
+                    {copiedTarget === 'local' ? <Check className="w-2.5 h-2.5" /> : <Copy className="w-2.5 h-2.5" />}
+                    {copiedTarget === 'local' ? 'OK' : 'COPY'}
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center justify-between gap-1.5">
-                <span
-                  className="font-pixel text-[10px] text-[#fde047] tracking-wider truncate"
-                  data-testid="home-localhost-code"
-                >
-                  {roomCode}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => copyPartyCode('local')}
-                  className="pixel-btn px-1.5 py-0.5 border-cyan-400/70 bg-[#0d1e33] font-pixel text-[5.5px] text-cyan-200 shrink-0 flex items-center gap-1"
-                  data-testid="home-copy-local-code"
-                >
-                  {copiedTarget === 'local' ? <Check className="w-2.5 h-2.5" /> : <Copy className="w-2.5 h-2.5" />}
-                  {copiedTarget === 'local' ? 'OK' : 'COPY'}
-                </button>
+
+              <div
+                className={`bg-[#070d19] border p-2 space-y-1 ${
+                  !isLocalHostOrigin ? 'border-emerald-400/70' : 'border-[#243757]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-pixel text-[6px] text-emerald-300 flex items-center gap-1">
+                    <Globe className="w-3 h-3" />
+                    RENDER
+                  </span>
+                  {!isLocalHostOrigin && (
+                    <span className="px-1 py-0.5 bg-emerald-950 border border-emerald-500/60 font-pixel text-[5px] text-emerald-200">
+                      LIVE
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span
+                    className="font-pixel text-[10px] text-[#fde047] tracking-wider truncate"
+                    data-testid="home-render-code"
+                  >
+                    {roomCode}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyPartyCode('render')}
+                    className="pixel-btn px-1.5 py-0.5 border-emerald-400/70 bg-[#0d2b20] font-pixel text-[5.5px] text-emerald-200 shrink-0 flex items-center gap-1"
+                    data-testid="home-copy-render-code"
+                  >
+                    {copiedTarget === 'render' ? <Check className="w-2.5 h-2.5" /> : <Copy className="w-2.5 h-2.5" />}
+                    {copiedTarget === 'render' ? 'OK' : 'COPY'}
+                  </button>
+                </div>
               </div>
             </div>
+          )}
 
-            <div
-              className={`bg-[#070d19] border p-2 space-y-1 ${
-                !isLocalHostOrigin ? 'border-emerald-400/70' : 'border-[#243757]'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span className="font-pixel text-[6px] text-emerald-300 flex items-center gap-1">
-                  <Globe className="w-3 h-3" />
-                  RENDER
-                </span>
-                {!isLocalHostOrigin && (
-                  <span className="px-1 py-0.5 bg-emerald-950 border border-emerald-500/60 font-pixel text-[5px] text-emerald-200">
-                    LIVE
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center justify-between gap-1.5">
-                <span
-                  className="font-pixel text-[10px] text-[#fde047] tracking-wider truncate"
-                  data-testid="home-render-code"
-                >
-                  {roomCode}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => copyPartyCode('render')}
-                  className="pixel-btn px-1.5 py-0.5 border-emerald-400/70 bg-[#0d2b20] font-pixel text-[5.5px] text-emerald-200 shrink-0 flex items-center gap-1"
-                  data-testid="home-copy-render-code"
-                >
-                  {copiedTarget === 'render' ? <Check className="w-2.5 h-2.5" /> : <Copy className="w-2.5 h-2.5" />}
-                  {copiedTarget === 'render' ? 'OK' : 'COPY'}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Compact Current Map / Room Summary */}
+          {/* Compact Current Map / Lobby Status Summary */}
           <div className="flex items-center justify-between text-[13px] font-retro text-slate-400 pt-0.5">
             <span>
               MAP: <strong className="text-slate-200">{mapMeta.shortLabel}</strong>
@@ -306,8 +306,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 {settings.oncomingTraffic ? 'ON 2.2X' : 'OFF'}
               </strong>
             </span>
-            <span>
-              ROOM: <strong className="text-cyan-300">{roomCode}</strong>
+            <span data-testid="home-lobby-status">
+              LOBBY:{' '}
+              <strong className={inActiveLobby ? 'text-cyan-300' : 'text-slate-400'}>
+                {inActiveLobby ? roomCode : 'NONE'}
+              </strong>
             </span>
           </div>
         </div>
@@ -330,7 +333,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <strong className="text-sky-300">F</strong> BEAMS
           </span>
           <span>
-            <strong className="text-purple-300">G/B/K</strong> EXTRA
+            <strong className="text-purple-300">E / R</strong> COP EMP &amp; RAM
           </span>
         </div>
       </div>

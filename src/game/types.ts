@@ -159,6 +159,9 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
   maxFps: 165,
 };
 
+export type PvpCaughtMode = 'turn_cop' | 'spectate';
+export type AiCopHeatMode = 'static' | 'escalating';
+
 export interface RoomSettings {
   mapId: MapId;
   gameMode: GameMode;
@@ -177,6 +180,10 @@ export interface RoomSettings {
   passiveModeAllowed: boolean;
   antiCheeseShoulder: boolean;
   oncomingTraffic: boolean;
+  roadSplitsEnabled?: boolean;
+  constructionZonesEnabled?: boolean;
+  pvpCaughtMode?: PvpCaughtMode;
+  aiCopHeatMode?: AiCopHeatMode;
   trafficSeed: number;
 }
 
@@ -198,6 +205,10 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   passiveModeAllowed: true,
   antiCheeseShoulder: true,
   oncomingTraffic: false,
+  roadSplitsEnabled: true,
+  constructionZonesEnabled: true,
+  pvpCaughtMode: 'turn_cop',
+  aiCopHeatMode: 'escalating',
   trafficSeed: 1337,
 };
 
@@ -256,7 +267,7 @@ export const GAME_MODES: Record<GameMode, GameModeMeta> = {
     label: 'Cops & Robbers (Player Cop)',
     shortLabel: 'C&R PVP COP',
     durationSec: 300,
-    summary: '1 random human player is picked as Cop! Robbers get a 10s headstart.',
+    summary: '1 random human is picked as Cop! 5s headstart — busted Robbers switch to Cop!',
     accent: '#38bdf8',
   },
   crew_mode: {
@@ -771,9 +782,19 @@ export interface PlayerPhysicsState {
   lastLaneChangeDir: number;
   swerveChain: number;
   hitCooldown: number;
+  scrapeCooldown?: number;
   ramCooldown: number;
   scrapeSparks: number;
   exhaustPopTimer: number;
+  engineTemp: number; // 78..130 °C (overheat >= 120 locks NOS until < 95)
+  nosOverheated: boolean;
+  turboBoostPsi: number; // -4..28 PSI
+  slipstreamCharge: number; // 0..1 drafting behind traffic/rivals
+  dirtyAirShake: number; // 0..1 aerodynamic buffeting close behind fast cars
+  empDisabledTimer: number; // seconds NOS is locked by Cop Siren EMP
+  pitRamTimer: number; // seconds Cop Pit Ram Burst is active
+  empCooldown: number; // seconds until Cop EMP is ready
+  pitRamCooldown: number; // seconds until Cop Pit Ram Burst is ready
   distanceKm: number;
   topSpeedKmh: number;
 }
@@ -808,12 +829,16 @@ export interface NpcVehicle {
   mergeAggression?: number; // personal lane-change speed multiplier (0.76..1.34)
   brakeReactionTimer?: number; // human reaction delay before reacting to slowing car ahead
   overshootOffsetX?: number; // subtle lane-merge overshoot that settles naturally
+  yieldWillingness?: number; // 0..1 per-driver compliance roll (lower = more likely to yield)
+  yieldEvalCooldown?: number; // seconds before re-evaluating high-beam / siren yield
   isOncoming?: boolean;
   crashVx?: number;
   crashYawVel?: number;
   crashSpinTimer?: number;
   crashHazardTimer?: number;
   localCrashTimer?: number;
+  tunnelJackknife?: boolean;
+  isRoadblock?: boolean;
 }
 
 export interface SyncedNpcPacket {
@@ -834,6 +859,8 @@ export interface SyncedNpcPacket {
   crashYawVel?: number;
   crashSpinTimer?: number;
   crashHazardTimer?: number;
+  tunnelJackknife?: boolean;
+  isRoadblock?: boolean;
 }
 
 export type ScoreEventKind =
@@ -908,17 +935,37 @@ export interface RemoteRacerState {
   score: number;
   combo: number;
   busts: number;
+  hp?: number;
+  bustedOut?: boolean;
+  empActive?: boolean;
+  pitRamActive?: boolean;
+  empDisabledTimer?: number;
   lastUpdated: number;
 }
 
 export interface CopsRobbersState {
   bustProgress: number;
+  robberHp: number;
+  closestCopDist: number;
   targetName: string;
   isBeingBusted: boolean;
   busts: number;
   evasions: number;
   headstartRemainingSec: number;
   copPlayerName: string;
+  bustedByName?: string;
+  heatLevel?: number; // 1..5 in Escalating AI Heat mode
+  heatProgress?: number; // 0..1 progress to next star
+  heliActive?: boolean;
+  heliSweepX?: number;
+  empCooldown?: number;
+  pitRamCooldown?: number;
+  pitRamActive?: boolean;
+  empDisabledTimer?: number;
+  isSpectating?: boolean;
+  spectatingId?: string | null;
+  spectatingName?: string | null;
+  spectateTargetName?: string;
 }
 
 export interface CrewModeState {
@@ -940,6 +987,8 @@ export interface LeaderboardEntry {
   isBot: boolean;
   isHost: boolean;
   passiveMode: boolean;
+  bustedOut?: boolean;
+  inLobby?: boolean;
 }
 
 export interface HudSnapshot {
@@ -949,6 +998,14 @@ export interface HudSnapshot {
   nos: number;
   maxNos: number;
   isBoosting: boolean;
+  engineTemp: number;
+  nosOverheated: boolean;
+  turboBoostPsi: number;
+  slipstreamCharge: number;
+  empDisabledTimer: number;
+  empCooldown: number;
+  pitRamCooldown: number;
+  pitRamActive: boolean;
   hazardsOn: boolean;
   highBeamsOn: boolean;
   sirenOn: boolean;
@@ -974,6 +1031,8 @@ export interface HudSnapshot {
   roadFeatureLabel: string;
   roadLaneCount: number;
   roadIsNarrowing: boolean;
+  roadForkActive?: boolean;
+  roadConstructionActive?: boolean;
   score: number;
   bestScore: number;
   combo: number;
@@ -994,6 +1053,11 @@ export interface HudSnapshot {
   roomCode: string;
   isHost: boolean;
   wsConnected: boolean;
+  isMultiplayerMatch?: boolean;
+  globalPaused?: boolean;
+  globalPausedBy?: string;
+  isSpectating?: boolean;
+  spectatingName?: string;
   pingMs?: number;
   packGapMeters?: number;
   publicOrigin?: string;
@@ -1022,6 +1086,9 @@ export interface RunSummary {
   totalRacers: number;
   gameMode: GameMode;
   bustsCount?: number;
+  evasionsCount?: number;
+  outcome?: 'complete' | 'busted' | 'cops_win' | 'robbers_win';
+  bustedByName?: string;
 }
 
 export function laneToX(lane: number): number {

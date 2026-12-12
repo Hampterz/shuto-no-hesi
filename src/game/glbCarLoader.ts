@@ -36,7 +36,7 @@ export const GLB_MODEL_SPECS: Record<GlbModelKey, GlbModelSpec> = {
     family: 'f40',
     rotationY: Math.PI,
     targetLength: 4.60,
-    hasBuiltInInterior: true,
+    hasBuiltInInterior: false,
     isCopCruiser: false,
     preserveLiveryTexture: false,
   },
@@ -69,7 +69,7 @@ export const GLB_MODEL_SPECS: Record<GlbModelKey, GlbModelSpec> = {
     family: 'cheetah',
     rotationY: Math.PI,
     targetLength: 4.58,
-    hasBuiltInInterior: true,
+    hasBuiltInInterior: false,
     isCopCruiser: false,
     preserveLiveryTexture: false,
   },
@@ -954,6 +954,193 @@ function extractWheelsForModel(
   return wheels;
 }
 
+export interface NormalizedCarAnchor {
+  centerX: number;
+  centerZ: number;
+  source: 'wheels' | 'painted_body' | 'raw_bounds';
+}
+
+export function computeNormalizedCarAnchor(
+  normRoot: THREE.Object3D,
+  family: GlbModelSpec['family']
+): NormalizedCarAnchor {
+  normRoot.updateMatrixWorld(true);
+  const rawBox = new THREE.Box3().setFromObject(normRoot);
+  const rawSize = new THREE.Vector3();
+  const rawCenter = new THREE.Vector3();
+  rawBox.getSize(rawSize);
+  rawBox.getCenter(rawCenter);
+
+  const wheelBox = new THREE.Box3();
+  const paintedBodyBox = new THREE.Box3();
+  const tmpBox = new THREE.Box3();
+  const tmpCenter = new THREE.Vector3();
+  const tmpSize = new THREE.Vector3();
+
+  normRoot.traverse((obj) => {
+    const name = obj.name || '';
+
+    // 1. Collect wheel assemblies for wheel-track & wheelbase midpoint centering
+    if (family === 'ucb') {
+      if (/_Wheel(?:Stock|Sport)_(?:FL|FR|RL|RR)$/i.test(name)) {
+        wheelBox.expandByObject(obj);
+      }
+    } else if (family === 'f40') {
+      if (
+        /^Tire\.\d+/i.test(name) ||
+        (obj instanceof THREE.Mesh &&
+          getMeshMaterialNames(obj).some((n) => n.toLowerCase() === 'tires'))
+      ) {
+        wheelBox.expandByObject(obj);
+      }
+    } else if (family === 'cheetah') {
+      if (obj instanceof THREE.Mesh && /wheel_lf\.?child/i.test(name)) {
+        wheelBox.expandByObject(obj);
+      }
+    } else if (family === 'lowpoly') {
+      if (obj instanceof THREE.Mesh && /^tire/i.test(name)) {
+        wheelBox.expandByObject(obj);
+      }
+    } else if (family === 'ae86') {
+      if (
+        obj instanceof THREE.Mesh &&
+        /^(Cylinder|Circle)/i.test(name) &&
+        !/^(Cylinder\.?0?(11|12|16|17))/i.test(name)
+      ) {
+        tmpBox.setFromObject(obj);
+        tmpBox.getCenter(tmpCenter);
+        tmpBox.getSize(tmpSize);
+        if (
+          Math.abs(tmpCenter.x - rawCenter.x) > rawSize.x * 0.22 &&
+          Math.abs(tmpCenter.z - rawCenter.z) > rawSize.z * 0.14 &&
+          tmpCenter.y - rawBox.min.y < rawSize.y * 0.45 &&
+          tmpSize.y < rawSize.y * 0.65
+        ) {
+          wheelBox.union(tmpBox);
+        }
+      }
+    }
+
+    // 2. Collect union of ALL main painted body meshes (never overwrite with single sub-meshes)
+    if (obj instanceof THREE.Mesh) {
+      const matNames = getMeshMaterialNames(obj).map((n) => n.toLowerCase());
+      if (
+        matNames.some(
+          (n) =>
+            n === 'paint' ||
+            n.includes('bodymat') ||
+            n === 'thunderbolt96_body' ||
+            n.includes('smallspecmap_primary') ||
+            n === '02_-_default'
+        )
+      ) {
+        paintedBodyBox.expandByObject(obj);
+      }
+    }
+  });
+
+  if (!wheelBox.isEmpty()) {
+    const wheelSize = new THREE.Vector3();
+    const wheelCenter = new THREE.Vector3();
+    wheelBox.getSize(wheelSize);
+    wheelBox.getCenter(wheelCenter);
+    if (wheelSize.x > rawSize.x * 0.45 && wheelSize.z > rawSize.z * 0.35) {
+      return {
+        centerX: wheelCenter.x,
+        centerZ: wheelCenter.z,
+        source: 'wheels',
+      };
+    }
+  }
+
+  if (!paintedBodyBox.isEmpty()) {
+    const paintedSize = new THREE.Vector3();
+    const paintedCenter = new THREE.Vector3();
+    paintedBodyBox.getSize(paintedSize);
+    paintedBodyBox.getCenter(paintedCenter);
+    if (paintedSize.x > rawSize.x * 0.45) {
+      return {
+        centerX: paintedCenter.x,
+        centerZ: paintedCenter.z,
+        source: 'painted_body',
+      };
+    }
+  }
+
+  return {
+    centerX: rawCenter.x,
+    centerZ: rawCenter.z,
+    source: 'raw_bounds',
+  };
+}
+
+/**
+ * Converts static non-animated THREE.SkinnedMesh nodes (such as Grotti Cheetah's
+ * body panels) into regular THREE.Mesh nodes in bind pose so Object3D.clone(true)
+ * moves body panels and wheels together as a single rigid chassis.
+ */
+export function bakeStaticSkinnedMeshes(root: THREE.Object3D): number {
+  root.updateMatrixWorld(true);
+  const skinnedList: THREE.SkinnedMesh[] = [];
+  root.traverse((obj) => {
+    if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+      skinnedList.push(obj as THREE.SkinnedMesh);
+    }
+  });
+  if (skinnedList.length === 0) return 0;
+
+  const v = new THREE.Vector3();
+  let converted = 0;
+
+  for (const sm of skinnedList) {
+    const parent = sm.parent;
+    if (!parent) continue;
+    if (sm.skeleton) {
+      sm.skeleton.update();
+    }
+
+    const srcGeo = sm.geometry;
+    const bakedGeo = srcGeo.clone();
+    const posAttr = bakedGeo.getAttribute('position');
+    if (posAttr && typeof sm.applyBoneTransform === 'function' && sm.skeleton) {
+      const nextPositions = new Float32Array(posAttr.count * 3);
+      for (let i = 0; i < posAttr.count; i++) {
+        v.fromBufferAttribute(posAttr, i);
+        sm.applyBoneTransform(i, v);
+        nextPositions[i * 3] = v.x;
+        nextPositions[i * 3 + 1] = v.y;
+        nextPositions[i * 3 + 2] = v.z;
+      }
+      bakedGeo.setAttribute('position', new THREE.BufferAttribute(nextPositions, 3));
+    }
+    bakedGeo.deleteAttribute('skinIndex');
+    bakedGeo.deleteAttribute('skinWeight');
+    bakedGeo.computeBoundingBox();
+    bakedGeo.computeBoundingSphere();
+
+    const staticMesh = new THREE.Mesh(bakedGeo, sm.material);
+    staticMesh.name = sm.name;
+    staticMesh.position.copy(sm.position);
+    staticMesh.quaternion.copy(sm.quaternion);
+    staticMesh.scale.copy(sm.scale);
+    staticMesh.visible = sm.visible;
+    staticMesh.castShadow = sm.castShadow;
+    staticMesh.receiveShadow = sm.receiveShadow;
+    staticMesh.userData = { ...sm.userData };
+
+    while (sm.children.length > 0) {
+      staticMesh.add(sm.children[0]);
+    }
+
+    parent.add(staticMesh);
+    parent.remove(sm);
+    converted += 1;
+  }
+
+  root.updateMatrixWorld(true);
+  return converted;
+}
+
 async function loadGlbTemplate(key: GlbModelKey): Promise<CachedGlbTemplate> {
   const spec = GLB_MODEL_SPECS[key];
   const { gltf, ae86DiffuseTexture, rx7EmissiveColors } = await fetchAndParseGlb(spec.url);
@@ -963,6 +1150,9 @@ async function loadGlbTemplate(key: GlbModelKey): Promise<CachedGlbTemplate> {
   raw.rotation.set(0, spec.rotationY, 0);
   normRoot.add(raw);
   normRoot.updateMatrixWorld(true);
+
+  // Bake static SkinnedMesh nodes (fixes Grotti Cheetah body detaching from wheels when cloned!)
+  bakeStaticSkinnedMeshes(normRoot);
 
   // Remove flat floor shadow planes (e.g. Floor_Material #7_0 on RX-7 & Plane.008 on AE86)
   const toRemove: THREE.Object3D[] = [];
@@ -1001,22 +1191,9 @@ async function loadGlbTemplate(key: GlbModelKey): Promise<CachedGlbTemplate> {
 
   const rawBox = new THREE.Box3().setFromObject(normRoot);
   const rawSize = new THREE.Vector3();
-  const rawCenter = new THREE.Vector3();
   rawBox.getSize(rawSize);
-  rawBox.getCenter(rawCenter);
 
-  let bodyCenterX = rawCenter.x;
-  raw.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) {
-      const matNames = getMeshMaterialNames(obj).map((n) => n.toLowerCase());
-      if (matNames.some((n) => n === 'paint' || n.includes('bodymat') || n === 'thunderbolt96_body' || n.includes('smallspecmap_primary') || n === '02_-_default')) {
-        const pBox = new THREE.Box3().setFromObject(obj);
-        const pCenter = new THREE.Vector3();
-        pBox.getCenter(pCenter);
-        bodyCenterX = pCenter.x;
-      }
-    }
-  });
+  const anchor = computeNormalizedCarAnchor(normRoot, spec.family);
 
   // Uniformly scale every GLB car so its overall road footprint matches the
   // procedural reference cars (~1.94m wide x ~4.56m long) without warping X/Y/Z proportions.
@@ -1027,7 +1204,7 @@ async function loadGlbTemplate(key: GlbModelKey): Promise<CachedGlbTemplate> {
   );
   const scale = Math.max(lengthScale * 0.92, Math.min(lengthScale * 1.18, footprintScale));
   raw.scale.setScalar(scale);
-  raw.position.set(-bodyCenterX * scale, 0, -rawCenter.z * scale);
+  raw.position.set(-anchor.centerX * scale, 0, -anchor.centerZ * scale);
   normRoot.updateMatrixWorld(true);
 
   const floorMinY = getFloorGroundingMinY(normRoot, spec);

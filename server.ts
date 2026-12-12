@@ -20,7 +20,11 @@ import {
   createDefaultCustomization,
   laneToX,
 } from './src/game/types';
-import { getSafeLaneRangeAtZ } from './src/game/roadLayout';
+import {
+  clampCarOutsideRoadHazards,
+  getSafeLaneRangeAtZ,
+  isLaneBlockedByRoadHazard,
+} from './src/game/roadLayout';
 import {
   TrafficManagerState,
   createSeededRand,
@@ -29,6 +33,22 @@ import {
   stepTrafficAI,
 } from './src/game/trafficAI';
 import { resolveBotVsNpcCollisions } from './src/game/physics';
+import {
+  COP_BOT_MODELS,
+  COP_EMP_COOLDOWN_SEC,
+  COP_EMP_DISABLE_SEC,
+  COP_EMP_RADIUS_M,
+  COP_PIT_RAM_COOLDOWN_SEC,
+  COP_PIT_RAM_DURATION_SEC,
+  PVP_COP_HEADSTART_SEC,
+  REAR_COP_FORMATION,
+  buildRoadblockNpcs,
+  computeAiCopPursuitCommand,
+  computeCopRamHpDamage,
+  computeEscalatingHeatLevel,
+  computeHelicopterSweepX,
+  stepRobberPursuitHp,
+} from './src/game/pursuit';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -61,9 +81,17 @@ interface RacerRecord {
   combo: number;
   busts: number;
   evasions: number;
+  hp: number; // 0..100 escape integrity for robbers
+  bustedOut?: boolean;
+  lastCopHitAt?: number;
   bustProgress: number; // 0..100 for robbers being pursued
   pursuedByName: string;
   lastUpdated: number;
+  // Cop tactical abilities
+  empReadyAt?: number;
+  empActiveUntil?: number;
+  pitRamReadyAt?: number;
+  pitRamUntil?: number;
   // Bot-only fields
   targetLane?: number;
   laneTimer?: number;
@@ -78,6 +106,8 @@ interface RoomState {
   hostId: string;
   isPublic: boolean;
   phase: 'lobby' | 'racing';
+  globalPaused: boolean;
+  globalPausedBy: string;
   settings: RoomSettings;
   racers: Map<string, RacerRecord>;
   clients: Map<string, WebSocket>;
@@ -86,6 +116,11 @@ interface RoomState {
   sessionRemainingSec: number;
   countdownRemainingSec: number;
   headstartRemainingSec: number;
+  pursuitElapsedSec: number;
+  heatLevel: 1 | 2 | 3 | 4 | 5;
+  heliActive: boolean;
+  heliSpotX: number;
+  nextRoadblockZ: number;
   pvpCopId: string;
   crewScore: number;
   crewCombo: number;
@@ -274,6 +309,22 @@ function sanitizeSettings(partial: Partial<RoomSettings>, base: RoomSettings): R
       typeof partial.antiCheeseShoulder === 'boolean' ? partial.antiCheeseShoulder : base.antiCheeseShoulder,
     oncomingTraffic:
       typeof partial.oncomingTraffic === 'boolean' ? partial.oncomingTraffic : base.oncomingTraffic,
+    roadSplitsEnabled:
+      typeof partial.roadSplitsEnabled === 'boolean'
+        ? partial.roadSplitsEnabled
+        : base.roadSplitsEnabled !== false,
+    constructionZonesEnabled:
+      typeof partial.constructionZonesEnabled === 'boolean'
+        ? partial.constructionZonesEnabled
+        : base.constructionZonesEnabled !== false,
+    pvpCaughtMode:
+      partial.pvpCaughtMode === 'spectate' || partial.pvpCaughtMode === 'turn_cop'
+        ? partial.pvpCaughtMode
+        : base.pvpCaughtMode,
+    aiCopHeatMode:
+      partial.aiCopHeatMode === 'static' || partial.aiCopHeatMode === 'escalating'
+        ? partial.aiCopHeatMode
+        : base.aiCopHeatMode,
     trafficSeed: typeof partial.trafficSeed === 'number' ? partial.trafficSeed : base.trafficSeed,
   };
 }
@@ -297,6 +348,8 @@ function createRoom(
     hostId,
     isPublic: options?.isPublic ?? true,
     phase: options?.phase ?? 'racing',
+    globalPaused: false,
+    globalPausedBy: '',
     settings,
     racers: new Map(),
     clients: new Map(),
@@ -304,7 +357,12 @@ function createRoom(
     trafficRand,
     sessionRemainingSec: modeMeta.durationSec,
     countdownRemainingSec: 0,
-    headstartRemainingSec: settings.gameMode === 'cops_robbers_pvp' ? 10 : 0,
+    headstartRemainingSec: settings.gameMode === 'cops_robbers_pvp' ? PVP_COP_HEADSTART_SEC : 0,
+    pursuitElapsedSec: 0,
+    heatLevel: 1,
+    heliActive: false,
+    heliSpotX: 0,
+    nextRoadblockZ: 550,
     pvpCopId: '',
     crewScore: 0,
     crewCombo: 1.0,
@@ -391,10 +449,15 @@ function broadcastRoom(room: RoomState, payload: unknown): void {
 
 /**
  * Reconciles AI bot count, per-bot difficulties, and Cops & Robbers roles cleanly!
- * - `cops_robbers`: All humans are Robbers; AI bots become Keishicho Police Patrol units (min 2 AI cops!).
- * - `cops_robbers_pvp`: Randomly picks 1 ACTUAL HUMAN PLAYER (never a bot!) as the Player Cop + triggers 10s Robber headstart!
+ * - `cops_robbers`: All humans are Robbers; AI bots become Keishicho Police Patrol units spawning BEHIND robbers (min 2 AI cops!).
+ * - `cops_robbers_pvp`: Randomly picks 1 ACTUAL HUMAN PLAYER (never a bot!) as the Player Cop + triggers 5s Robber headstart.
+ *   Busted robbers converted to Cop during an active PvP round keep their `'cop'` role unless `resetPvpRoles` is true.
  */
-function reconcileRoomBotsAndRoles(room: RoomState, triggerHeadstartIfNewCop: boolean = false): void {
+function reconcileRoomBotsAndRoles(
+  room: RoomState,
+  triggerHeadstartIfNewCop: boolean = false,
+  resetPvpRoles: boolean = false
+): void {
   const humans = Array.from(room.racers.values()).filter((r) => !r.isBot);
   const mode = room.settings.gameMode;
   const maxAllowedBots = Math.max(0, 8 - humans.length);
@@ -403,6 +466,8 @@ function reconcileRoomBotsAndRoles(room: RoomState, triggerHeadstartIfNewCop: bo
   const requestedBots = mode === 'cops_robbers' ? Math.max(2, room.settings.botCount) : room.settings.botCount;
   const desiredBots = Math.min(maxAllowedBots, Math.max(0, requestedBots));
   const existingBots = Array.from(room.racers.values()).filter((r) => r.isBot);
+  const minHumanZ = humans.length > 0 ? Math.min(...humans.map((h) => h.z)) : 0;
+  const leadZ = humans.length > 0 ? Math.max(...humans.map((h) => h.z)) : 0;
 
   if (existingBots.length > desiredBots) {
     const toRemove = existingBots.slice(desiredBots);
@@ -410,19 +475,23 @@ function reconcileRoomBotsAndRoles(room: RoomState, triggerHeadstartIfNewCop: bo
       room.racers.delete(b.id);
     }
   } else if (existingBots.length < desiredBots) {
-    const leadZ = humans.length > 0 ? Math.max(...humans.map((h) => h.z)) : 0;
     for (let idx = 0; idx < BOT_PROFILES.length; idx++) {
       const profile = BOT_PROFILES[idx];
       if (Array.from(room.racers.values()).filter((r) => r.isBot).length >= desiredBots) break;
       if (room.racers.has(profile.id)) continue;
       const slot = nextAvailableSlot(room);
       const diff = room.settings.botDifficulties[idx] ?? 'street';
+      const isAiCopMode = mode === 'cops_robbers';
+      const [rearLane, rearOffset] = REAR_COP_FORMATION[idx % REAR_COP_FORMATION.length];
+      const botModel: PlayerCarModel = isAiCopMode
+        ? COP_BOT_MODELS[idx % COP_BOT_MODELS.length]
+        : profile.carModel;
       room.racers.set(profile.id, {
         id: profile.id,
         slot,
         name: profile.name,
-        carModel: profile.carModel,
-        customization: createDefaultCustomization(profile.carModel),
+        carModel: botModel,
+        customization: createDefaultCustomization(botModel),
         customVer: 1,
         customUpdatedAt: Date.now(),
         role: 'racer',
@@ -431,26 +500,28 @@ function reconcileRoomBotsAndRoles(room: RoomState, triggerHeadstartIfNewCop: bo
         isHost: false,
         inLobby: false,
         botDifficulty: diff,
-        x: laneToX(profile.baseLane),
-        z: leadZ + profile.baseOffsetZ,
-        speedKmh: 192 + Math.random() * 20,
+        x: laneToX(isAiCopMode ? rearLane : profile.baseLane),
+        z: isAiCopMode ? minHumanZ + rearOffset : leadZ + profile.baseOffsetZ,
+        speedKmh: isAiCopMode ? 202 : 192 + Math.random() * 20,
         yaw: 0,
         isBraking: false,
         isBoosting: false,
         hazardsOn: false,
         highBeamsOn: false,
-        sirenOn: false,
+        sirenOn: isAiCopMode,
         passiveMode: false,
         score: profile.baseScore,
         combo: 1.5,
         busts: 0,
         evasions: 0,
+        hp: 100,
+        bustedOut: false,
         bustProgress: 0,
         pursuedByName: '',
         lastUpdated: Date.now(),
-        targetLane: profile.baseLane,
+        targetLane: isAiCopMode ? rearLane : profile.baseLane,
         laneTimer: 2.0 + Math.random() * 2.5,
-        targetOffsetZ: profile.baseOffsetZ,
+        targetOffsetZ: isAiCopMode ? rearOffset : profile.baseOffsetZ,
         minOffsetZ: profile.minOffsetZ,
         maxOffsetZ: profile.maxOffsetZ,
         ramStunTimer: 0,
@@ -474,28 +545,55 @@ function reconcileRoomBotsAndRoles(room: RoomState, triggerHeadstartIfNewCop: bo
     let copUnitNum = 1;
     for (const r of room.racers.values()) {
       if (r.isBot) {
+        const copIdx = copUnitNum - 1;
+        const copModel = COP_BOT_MODELS[copIdx % COP_BOT_MODELS.length];
+        const wasCop = r.role === 'cop';
         r.role = 'cop';
         r.sirenOn = true;
         r.name = `KEISHICHO_0${copUnitNum++}`;
         r.tagColor = '#38bdf8';
+        if (r.carModel !== copModel) {
+          r.carModel = copModel;
+          r.customization = createDefaultCustomization(copModel);
+          r.customVer += 1;
+          r.customUpdatedAt = Date.now();
+        }
+        // If switching into AI Patrol mid-session, ensure AI cops start behind the robber pack!
+        if (!wasCop || resetPvpRoles) {
+          const [rearLane, rearOffset] = REAR_COP_FORMATION[copIdx % REAR_COP_FORMATION.length];
+          r.x = laneToX(rearLane);
+          r.targetLane = rearLane;
+          r.z = minHumanZ + rearOffset;
+          r.targetOffsetZ = rearOffset;
+          r.hp = 100;
+          r.bustedOut = false;
+        }
       } else {
+        const roleChanged = r.role !== 'robber';
         r.role = 'robber';
         r.sirenOn = false;
+        if (roleChanged || resetPvpRoles) {
+          r.hp = 100;
+          r.bustedOut = false;
+          r.bustProgress = 0;
+          r.pursuedByName = '';
+        }
       }
-      r.bustProgress = 0;
     }
   } else if (mode === 'cops_robbers_pvp') {
     // Pick 1 RANDOM ACTUAL HUMAN PLAYER (never a bot!) as the Player Cop
     const currentCopStillHuman = humans.some((h) => h.id === room.pvpCopId);
+    let pickedNewCop = false;
     if (!currentCopStillHuman && humans.length > 0) {
       const picked = humans[Math.floor(Math.random() * humans.length)];
       room.pvpCopId = picked.id;
-      room.headstartRemainingSec = 10;
+      room.headstartRemainingSec = PVP_COP_HEADSTART_SEC;
+      pickedNewCop = true;
       if (triggerHeadstartIfNewCop) {
         broadcastRoom(room, {
           type: 'room:event',
           kind: 'info',
-          message: `INTERCEPTOR SELECTED: ${picked.name}! ROBBERS GET 10s HEADSTART!`,
+          message: `INTERCEPTOR SELECTED: ${picked.name}! ROBBERS GET ${PVP_COP_HEADSTART_SEC}s HEADSTART!`,
         });
       }
     } else if (humans.length === 0) {
@@ -505,20 +603,32 @@ function reconcileRoomBotsAndRoles(room: RoomState, triggerHeadstartIfNewCop: bo
 
     let bIndex = 0;
     for (const r of room.racers.values()) {
-      if (!r.isBot && r.id === room.pvpCopId) {
-        r.role = 'cop';
-        r.sirenOn = true;
-      } else {
-        r.role = 'robber';
-        r.sirenOn = false;
-        if (r.isBot) {
-          const prof = BOT_PROFILES[bIndex % BOT_PROFILES.length];
-          r.name = prof.name;
-          r.tagColor = prof.tagColor;
-          bIndex++;
+      const shouldResetRole = resetPvpRoles || pickedNewCop || r.role === 'racer';
+      if (shouldResetRole) {
+        if (!r.isBot && r.id === room.pvpCopId) {
+          r.role = 'cop';
+          r.sirenOn = true;
+        } else {
+          r.role = 'robber';
+          r.sirenOn = false;
         }
+        r.hp = 100;
+        r.bustedOut = false;
+        r.bustProgress = 0;
+        r.pursuedByName = '';
       }
-      r.bustProgress = 0;
+      if (r.isBot) {
+        const prof = BOT_PROFILES[bIndex % BOT_PROFILES.length];
+        r.name = prof.name;
+        r.tagColor = prof.tagColor;
+        if (r.carModel !== prof.carModel) {
+          r.carModel = prof.carModel;
+          r.customization = createDefaultCustomization(prof.carModel);
+          r.customVer += 1;
+          r.customUpdatedAt = Date.now();
+        }
+        bIndex++;
+      }
     }
   } else {
     room.pvpCopId = '';
@@ -527,12 +637,20 @@ function reconcileRoomBotsAndRoles(room: RoomState, triggerHeadstartIfNewCop: bo
     for (const r of room.racers.values()) {
       r.role = 'racer';
       r.sirenOn = false;
+      r.hp = 100;
+      r.bustedOut = false;
       r.bustProgress = 0;
       r.pursuedByName = '';
       if (r.isBot) {
         const prof = BOT_PROFILES[bIndex % BOT_PROFILES.length];
         r.name = prof.name;
         r.tagColor = prof.tagColor;
+        if (r.carModel !== prof.carModel) {
+          r.carModel = prof.carModel;
+          r.customization = createDefaultCustomization(prof.carModel);
+          r.customVer += 1;
+          r.customUpdatedAt = Date.now();
+        }
         bIndex++;
       }
     }
@@ -558,6 +676,8 @@ function serializeTrafficPackets(traffic: TrafficManagerState): SyncedNpcPacket[
     crashYawVel: n.crashYawVel ? Math.round(n.crashYawVel * 100) / 100 : 0,
     crashSpinTimer: n.crashSpinTimer ? Math.round(n.crashSpinTimer * 100) / 100 : 0,
     crashHazardTimer: n.crashHazardTimer ? Math.round(n.crashHazardTimer * 100) / 100 : 0,
+    tunnelJackknife: Boolean(n.tunnelJackknife),
+    isRoadblock: Boolean(n.isRoadblock),
   }));
 }
 
@@ -575,6 +695,9 @@ function serializeRacer(r: RacerRecord, room: RoomState, now: number, forceCusto
     isBot: r.isBot,
     isHost: r.id === room.hostId,
     inLobby: r.inLobby,
+    bustedOut: Boolean(r.bustedOut),
+    empActive: (r.empActiveUntil ?? 0) > now,
+    pitRamActive: (r.pitRamUntil ?? 0) > now,
     botDifficulty: r.botDifficulty,
     x: Math.round(r.x * 100) / 100,
     z: Math.round(r.z * 100) / 100,
@@ -589,6 +712,7 @@ function serializeRacer(r: RacerRecord, room: RoomState, now: number, forceCusto
     combo: Math.round(r.combo * 10) / 10,
     busts: r.busts,
     evasions: r.evasions,
+    hp: Math.round(r.hp),
     bustProgress: Math.round(r.bustProgress),
     pursuedByName: r.pursuedByName,
     lastUpdated: r.lastUpdated,
@@ -622,13 +746,125 @@ setInterval(() => {
     const isCopsMode =
       room.settings.gameMode === 'cops_robbers' || room.settings.gameMode === 'cops_robbers_pvp';
 
+    // If Host has frozen the game for everyone, keep broadcasting state without advancing simulation!
+    if (room.globalPaused) {
+      if (room.clients.size > 0) {
+        const copRecord = room.pvpCopId ? room.racers.get(room.pvpCopId) : undefined;
+        broadcastRoom(room, {
+          type: 'room:state',
+          roomCode: room.code,
+          hostId: room.hostId,
+          roomPhase: room.phase,
+          globalPaused: true,
+          globalPausedBy: room.globalPausedBy,
+          settings: room.settings,
+          sessionRemainingSec: Math.round(room.sessionRemainingSec),
+          countdownRemainingSec: Math.round(room.countdownRemainingSec * 10) / 10,
+          headstartRemainingSec: Math.ceil(room.headstartRemainingSec),
+          heatLevel: room.heatLevel,
+          heliActive: room.heliActive,
+          heliSpotX: Math.round(room.heliSpotX * 100) / 100,
+          copPlayerName: copRecord?.name ?? '',
+          crewState: {
+            crewScore: room.crewScore,
+            crewCombo: room.crewCombo,
+            activeMembers: humans.length,
+            lastCrashBy: room.lastCrewCrashBy,
+          },
+          serverTime: now,
+          traffic: room.phase === 'racing' ? serializeTrafficPackets(room.traffic) : [],
+          racers: Array.from(room.racers.values()).map((r) => serializeRacer(r, room, now, false)),
+        });
+      }
+      continue;
+    }
+
     // 0. Starting-line 3-2-1-GO countdown (only while racing!)
     if (room.phase === 'racing' && room.countdownRemainingSec > 0 && hasHumans) {
       room.countdownRemainingSec = Math.max(0, room.countdownRemainingSec - dt);
     }
     const isStartHold = room.phase === 'racing' && room.countdownRemainingSec > 0;
 
-    // 1. Timed mode countdown + PvP Cop 10s Headstart countdown (paused during 3-2-1-GO hold!)
+    // 0B. Escalating Police Heat Level (1★ -> 5★) for AI Cops & Robbers!
+    let heatProfile = computeEscalatingHeatLevel(0, 'static', room.settings.botCount);
+    if (room.phase === 'racing' && room.settings.gameMode === 'cops_robbers' && !isStartHold && hasHumans) {
+      room.pursuitElapsedSec += dt;
+      heatProfile = computeEscalatingHeatLevel(
+        room.pursuitElapsedSec,
+        room.settings.aiCopHeatMode ?? 'escalating',
+        room.settings.botCount
+      );
+      if (heatProfile.heatLevel !== room.heatLevel) {
+        room.heatLevel = heatProfile.heatLevel;
+        if (room.settings.aiCopHeatMode === 'escalating') {
+          broadcastRoom(room, {
+            type: 'room:event',
+            kind: 'info',
+            message: `${heatProfile.label} ENGAGED!`,
+          });
+        }
+      }
+      room.heliActive = heatProfile.hasHeli;
+      room.heliSpotX = heatProfile.hasHeli ? computeHelicopterSweepX(room.pursuitElapsedSec) : 0;
+
+      // 3★+ Rolling Police Roadblocks ahead of the fugitive pack!
+      if (heatProfile.hasRoadblocks && maxHumanZ + 220 >= room.nextRoadblockZ) {
+        const spawnZ = Math.max(room.nextRoadblockZ, maxHumanZ + 210);
+        const rbNpcs = buildRoadblockNpcs({
+          spawnZ,
+          mapId: room.settings.mapId,
+          nextId: () => room.traffic.nextId++,
+          seed: Math.floor(spawnZ),
+        });
+        for (const n of rbNpcs) {
+          room.traffic.npcs.push(n);
+        }
+        room.nextRoadblockZ = spawnZ + 520;
+        broadcastRoom(room, {
+          type: 'room:event',
+          kind: 'info',
+          message: 'POLICE ROADBLOCK SPOTTED AHEAD — FIND THE GAP!',
+        });
+      }
+    } else {
+      room.heliActive = false;
+      room.heliSpotX = 0;
+    }
+
+    // Helper to reset & rotate a fresh PvP Cops & Robbers round
+    const startNextPvpRound = (winner: 'cops' | 'robbers', headline: string) => {
+      room.sessionRemainingSec = GAME_MODES.cops_robbers_pvp.durationSec;
+      const nextCop = humans.length > 0 ? humans[Math.floor(Math.random() * humans.length)] : null;
+      room.pvpCopId = nextCop ? nextCop.id : '';
+      room.headstartRemainingSec = PVP_COP_HEADSTART_SEC;
+      reconcileRoomBotsAndRoles(room, false, true);
+      const packZ = anchorZ;
+      let rIdx = 0;
+      for (const r of room.racers.values()) {
+        r.hp = 100;
+        r.bustedOut = false;
+        r.bustProgress = 0;
+        r.pursuedByName = '';
+        if (r.role === 'cop') {
+          r.z = packZ - 14;
+          r.x = laneToX(2);
+          r.speedKmh = 0;
+        } else {
+          r.z = packZ + (r.isBot ? 18 + rIdx * 12 : rIdx * 6);
+          rIdx++;
+        }
+      }
+      broadcastRoom(room, {
+        type: 'room:event',
+        kind: 'pvp_round_over',
+        winner,
+        copId: nextCop?.id ?? '',
+        copName: nextCop?.name ?? '',
+        message: `${headline}${nextCop ? ` NEXT COP: ${nextCop.name} (${PVP_COP_HEADSTART_SEC}s HEADSTART)` : ''}`,
+      });
+    };
+
+    // 1. Timed mode countdown + PvP Cop 5s Headstart countdown (paused during 3-2-1-GO hold!)
     const modeDuration = GAME_MODES[room.settings.gameMode]?.durationSec ?? 0;
     if (!isStartHold && room.phase === 'racing' && modeDuration > 0 && hasHumans) {
       if (room.sessionRemainingSec > 0) {
@@ -636,16 +872,13 @@ setInterval(() => {
       } else {
         room.sessionRemainingSec = modeDuration;
         if (room.settings.gameMode === 'cops_robbers_pvp' && humans.length > 0) {
-          // Rotate random human Player Cop each round!
-          const nextCop = humans[Math.floor(Math.random() * humans.length)];
-          room.pvpCopId = nextCop.id;
-          room.headstartRemainingSec = 10;
-          reconcileRoomBotsAndRoles(room, false);
-          broadcastRoom(room, {
-            type: 'room:event',
-            kind: 'info',
-            message: `NEW ROUND! ${nextCop.name} IS THE INTERCEPTOR (10s HEADSTART)!`,
-          });
+          for (const rb of room.racers.values()) {
+            if (rb.role === 'robber' && !rb.bustedOut) {
+              rb.score += 2000;
+              rb.evasions += 1;
+            }
+          }
+          startNextPvpRound('robbers', 'TIME UP — ROBBERS ESCAPED!');
         }
       }
     }
@@ -665,8 +898,11 @@ setInterval(() => {
     // 2. Authoritative multi-cluster shared highway traffic (EVERY human player gets full synced traffic!)
     if (room.clients.size > 0 && room.phase === 'racing') {
       const highBeamSources = humans
-        .filter((h) => h.highBeamsOn)
+        .filter((h) => h.highBeamsOn && !h.inLobby)
         .map((h) => ({ x: h.x, z: h.z }));
+      const sirenSources = Array.from(room.racers.values())
+        .filter((r) => r.role === 'cop' && r.sirenOn && !r.inLobby && !r.passiveMode)
+        .map((r) => ({ x: r.x, z: r.z }));
 
       stepTrafficAI(
         room.traffic,
@@ -682,7 +918,10 @@ setInterval(() => {
           trafficPreset: room.settings.trafficPreset,
           trafficSpeed: room.settings.trafficSpeed,
           oncomingTraffic: room.settings.oncomingTraffic,
+          roadSplitsEnabled: room.settings.roadSplitsEnabled,
+          constructionZonesEnabled: room.settings.constructionZonesEnabled,
           highBeamSources,
+          sirenSources,
           anchorMinZ: minHumanZ,
           anchorMaxZ: maxHumanZ,
           anchorZs: humanZs,
@@ -690,8 +929,11 @@ setInterval(() => {
       );
     }
 
-    // 3. Step server-controlled rival bots across ALL game modes with humanized driving & ZERO front-teleports!
+    // 3. Step server-controlled rival bots & AI Police Interceptors!
     if (room.phase === 'racing') {
+    const activeAiCops = Array.from(room.racers.values()).filter((r) => r.isBot && r.role === 'cop');
+    let copUnitIndex = 0;
+
     for (const racer of room.racers.values()) {
       if (!racer.isBot) continue;
       if (isStartHold) {
@@ -705,23 +947,12 @@ setInterval(() => {
       const diff = BOT_DIFFICULTY_PROFILES[racer.botDifficulty ?? 'street'];
       racer.ramStunTimer = Math.max(0, (racer.ramStunTimer ?? 0) - dt);
 
-      const minOff = racer.minOffsetZ ?? 16;
-      const maxOff = racer.maxOffsetZ ?? 34;
-
-      let targetChaseX: number | null = null;
-      let modePaceBonus = 0;
-      let desiredZ = anchorZ + (racer.targetOffsetZ ?? (minOff + maxOff) * 0.5) + diff.cruiseOffset;
-
-      if (room.settings.gameMode === 'cruise') {
-        modePaceBonus = -12;
-        desiredZ = anchorZ + Math.max(-20, Math.min(36, racer.targetOffsetZ ?? 16));
-      } else if (room.settings.gameMode === 'crew_mode') {
-        // Stay close in pack formation to help build Proximity Multiplier!
-        desiredZ = anchorZ + Math.max(-14, Math.min(24, (racer.targetOffsetZ ?? 12) * 0.55));
-      } else if (room.settings.gameMode === 'competitive' || room.settings.gameMode === 'sprint') {
-        modePaceBonus = 12;
-      } else if (room.settings.gameMode === 'cops_robbers' && racer.role === 'cop') {
-        const robbers = Array.from(room.racers.values()).filter((r) => r.role === 'robber' && !r.passiveMode);
+      const isAiCop = room.settings.gameMode === 'cops_robbers' && racer.role === 'cop';
+      if (isAiCop) {
+        const curCopIdx = copUnitIndex++;
+        const robbers = Array.from(room.racers.values()).filter(
+          (r) => r.role === 'robber' && !r.passiveMode && !r.bustedOut && !r.inLobby
+        );
         if (robbers.length > 0) {
           let nearest = robbers[0];
           let bestDist = Math.abs(nearest.z - racer.z);
@@ -732,18 +963,154 @@ setInterval(() => {
               nearest = rb;
             }
           }
-          desiredZ = nearest.z - 4.5;
-          targetChaseX = nearest.x;
-        }
-      } else if (room.settings.gameMode === 'cops_robbers_pvp' && racer.role === 'robber') {
-        const pvpCop = room.pvpCopId ? room.racers.get(room.pvpCopId) : undefined;
-        if (pvpCop && Math.abs(pvpCop.z - racer.z) < 60) {
-          modePaceBonus = 18;
-          desiredZ = Math.max(desiredZ, pvpCop.z + 55);
+
+          const aiPitActive = (racer.pitRamUntil ?? 0) > now;
+          // AI Cops can deploy tactical Siren EMP & Pit Ram Burst on fair cooldowns!
+          const distToTarget = Math.hypot((nearest.x - racer.x) * 1.2, nearest.z - racer.z);
+          if (
+            heatProfile.aiCanUseEmp &&
+            !nearest.isBot &&
+            distToTarget < COP_EMP_RADIUS_M - 4 &&
+            now >= (racer.empReadyAt ?? 0)
+          ) {
+            racer.empReadyAt = now + heatProfile.aiAbilityIntervalSec * 1000;
+            racer.empActiveUntil = now + 900;
+            const targetWs = room.clients.get(nearest.id);
+            if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+              targetWs.send(
+                JSON.stringify({
+                  type: 'player:emp_hit',
+                  byName: racer.name,
+                  durationSec: COP_EMP_DISABLE_SEC,
+                })
+              );
+            }
+            broadcastRoom(room, {
+              type: 'room:event',
+              kind: 'info',
+              message: `${racer.name} DEPLOYED SIREN EMP — NOS DISRUPTED!`,
+            });
+          } else if (
+            heatProfile.aiCanUsePitRam &&
+            distToTarget < 34 &&
+            distToTarget > 6 &&
+            now >= (racer.pitRamReadyAt ?? 0)
+          ) {
+            racer.pitRamReadyAt = now + (heatProfile.aiAbilityIntervalSec + 2) * 1000;
+            racer.pitRamUntil = now + COP_PIT_RAM_DURATION_SEC * 1000;
+          }
+
+          const cmd = computeAiCopPursuitCommand({
+            cop: racer,
+            target: nearest,
+            copIndex: curCopIdx,
+            totalCops: activeAiCops.length,
+            diff,
+            npcs: room.traffic.npcs,
+            mapId: room.settings.mapId,
+            heatSpeedBonusKmh: heatProfile.speedBonusKmh,
+            pitRamActive: aiPitActive,
+          });
+
+          if (cmd.shouldRepositionBehind) {
+            racer.z = cmd.nextRearZ;
+            racer.speedKmh = cmd.desiredSpeedKmh;
+            racer.targetLane = cmd.targetLane;
+            racer.x = laneToX(cmd.targetLane);
+          } else {
+            const accelRate = cmd.blockedAhead ? 3.2 : 2.35;
+            racer.speedKmh += (cmd.desiredSpeedKmh - racer.speedKmh) * Math.min(1, dt * accelRate);
+            racer.z += (racer.speedKmh / 3.6) * dt;
+            racer.isBoosting = aiPitActive || (racer.speedKmh > nearest.speedKmh + 8 && !cmd.blockedAhead);
+            racer.isBraking = cmd.blockedAhead || racer.speedKmh > cmd.desiredSpeedKmh + 14;
+
+            racer.laneTimer = (racer.laneTimer ?? 0.35) - dt;
+            if ((racer.ramStunTimer ?? 0) <= 0 && (racer.laneTimer <= 0 || cmd.blockedAhead)) {
+              racer.laneTimer = cmd.blockedAhead ? 0.35 + Math.random() * 0.25 : 0.42 + Math.random() * 0.28;
+              racer.targetLane = cmd.targetLane;
+            }
+
+            const targetX = laneToX(racer.targetLane ?? 2);
+            const dx = targetX - racer.x;
+            const steerSpeed = (4.2 + diff.weaveSkill * 2.1) * dt;
+            const stepX = Math.sign(dx) * Math.min(Math.abs(dx), steerSpeed);
+            racer.x += stepX;
+            racer.yaw = Math.abs(dx) > 0.14 ? -Math.sign(dx) * 0.095 : racer.yaw * 0.84;
+
+            const aiHazardOpts = {
+              roadSplitsEnabled: room.settings.roadSplitsEnabled,
+              constructionZonesEnabled: room.settings.constructionZonesEnabled,
+            };
+            const copSep = clampCarOutsideRoadHazards(racer.x, racer.z, 1.0, room.settings.mapId, aiHazardOpts, 0);
+            if (copSep.hitSeparator) racer.x = copSep.x;
+
+            resolveBotVsNpcCollisions(
+              racer,
+              room.traffic.npcs,
+              room.settings.mapId,
+              room.settings.oncomingTraffic,
+              aiHazardOpts
+            );
+
+            // Solid AI Cop PIT / Ram contact check against active Robbers!
+            for (const rb of robbers) {
+              if (rb.isBot) continue;
+              const gapX = Math.abs(racer.x - rb.x);
+              const gapZ = Math.abs(racer.z - rb.z);
+              if (gapX < 1.92 && gapZ < 4.55 && now - (rb.lastCopHitAt ?? 0) > 900) {
+                rb.lastCopHitAt = now;
+                const pushDir = rb.x >= racer.x ? 1 : -1;
+                const pushVx = pushDir * (aiPitActive ? 12.5 : 8.5);
+                const dmg = computeCopRamHpDamage(
+                  Math.abs(racer.speedKmh - rb.speedKmh),
+                  pushVx,
+                  aiPitActive
+                );
+                rb.hp = Math.max(0, rb.hp - dmg);
+                rb.bustProgress = Math.round(100 - rb.hp);
+                rb.pursuedByName = racer.name;
+                racer.ramStunTimer = 0.45;
+                const targetWs = room.clients.get(rb.id);
+                if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+                  targetWs.send(
+                    JSON.stringify({
+                      type: 'player:rammed',
+                      byName: racer.name,
+                      pushVx,
+                      speedDrop: aiPitActive ? 22 : 14,
+                    })
+                  );
+                }
+              }
+            }
+          }
+          racer.score += Math.round((racer.speedKmh / 200) * 10 * dt * 10);
+          racer.lastUpdated = now;
+          continue;
         }
       }
 
-      // Check upcoming main-highway traffic with realistic human sightline (32m ahead)
+      const minOff = racer.minOffsetZ ?? 16;
+      const maxOff = racer.maxOffsetZ ?? 34;
+
+      let modePaceBonus = 0;
+      let desiredZ = anchorZ + (racer.targetOffsetZ ?? (minOff + maxOff) * 0.5) + diff.cruiseOffset;
+
+      if (room.settings.gameMode === 'cruise') {
+        modePaceBonus = -12;
+        desiredZ = anchorZ + Math.max(-20, Math.min(36, racer.targetOffsetZ ?? 16));
+      } else if (room.settings.gameMode === 'crew_mode') {
+        desiredZ = anchorZ + Math.max(-14, Math.min(24, (racer.targetOffsetZ ?? 12) * 0.55));
+      } else if (room.settings.gameMode === 'competitive' || room.settings.gameMode === 'sprint') {
+        modePaceBonus = 12;
+      } else if (room.settings.gameMode === 'cops_robbers_pvp' && racer.role === 'robber') {
+        const pvpCop = room.pvpCopId ? room.racers.get(room.pvpCopId) : undefined;
+        if (pvpCop && Math.abs(pvpCop.z - racer.z) < 75) {
+          modePaceBonus = 16;
+          desiredZ = Math.max(desiredZ, pvpCop.z + 58);
+        }
+      }
+
       let blockedAhead = false;
       let blockerSpeed = 145;
       for (let i = 0; i < room.traffic.npcs.length; i++) {
@@ -757,8 +1124,6 @@ setInterval(() => {
         }
       }
 
-      // NEVER teleport a far-away bot into the visible front highway of any human player!
-      // Instead, smoothly re-enter well BEHIND the rear-most human player so it naturally catches up from behind!
       const zErr = desiredZ - racer.z;
       if (Math.abs(zErr) > 360 && hasHumans) {
         racer.z = minHumanZ - 115 - Math.random() * 45;
@@ -766,10 +1131,7 @@ setInterval(() => {
       }
 
       const speedCorrection = Math.max(-34, Math.min(44, zErr * 0.85));
-      const baseTarget =
-        racer.role === 'cop'
-          ? anchorSpeed + diff.chaseBonus + speedCorrection
-          : anchorSpeed + modePaceBonus + speedCorrection;
+      const baseTarget = anchorSpeed + modePaceBonus + speedCorrection;
       let desiredSpeed = Math.max(diff.minSpeed, Math.min(diff.maxSpeed, baseTarget));
       if (blockedAhead) {
         desiredSpeed = Math.min(desiredSpeed, Math.max(82, blockerSpeed));
@@ -785,39 +1147,34 @@ setInterval(() => {
 
       racer.laneTimer = (racer.laneTimer ?? 2.4) - dt;
       if ((racer.ramStunTimer ?? 0) <= 0 && (racer.laneTimer <= 0 || blockedAhead)) {
-        // Humanized reaction interval (not robotic zero-ms snap weaves!)
         racer.laneTimer = (blockedAhead ? 0.95 : 2.3) + Math.random() * 2.4;
-        if (targetChaseX !== null && !blockedAhead) {
-          racer.targetLane = Math.max(0, Math.min(4, Math.round(targetChaseX / 3.6) + 2));
-        } else {
-          const curLane = racer.targetLane ?? 2;
-          const candidateDeltas = Math.random() < 0.5 ? [-1, 1] : [1, -1];
-          for (const delta of candidateDeltas) {
-            const nextLane = Math.max(0, Math.min(4, curLane + delta));
-            if (nextLane === curLane) continue;
-            const nextX = laneToX(nextLane);
-            let laneClear = true;
-            for (const other of room.racers.values()) {
-              if (other.id === racer.id) continue;
-              if (Math.abs(other.z - racer.z) < 16 && Math.abs(other.x - nextX) < 2.6) {
-                laneClear = false;
-                break;
-              }
-            }
-            for (const npc of room.traffic.npcs) {
-              if (npc.isOncoming) continue;
-              if (Math.abs(npc.z - racer.z) < 20 && Math.abs(npc.x - nextX) < 2.3) {
-                laneClear = false;
-                break;
-              }
-            }
-            if (laneClear) {
-              racer.targetLane = nextLane;
+        const curLane = racer.targetLane ?? 2;
+        const candidateDeltas = Math.random() < 0.5 ? [-1, 1] : [1, -1];
+        for (const delta of candidateDeltas) {
+          const nextLane = Math.max(0, Math.min(4, curLane + delta));
+          if (nextLane === curLane) continue;
+          const nextX = laneToX(nextLane);
+          let laneClear = true;
+          for (const other of room.racers.values()) {
+            if (other.id === racer.id) continue;
+            if (Math.abs(other.z - racer.z) < 16 && Math.abs(other.x - nextX) < 2.6) {
+              laneClear = false;
               break;
             }
           }
-          racer.targetOffsetZ = minOff + Math.random() * (maxOff - minOff);
+          for (const npc of room.traffic.npcs) {
+            if (npc.isOncoming) continue;
+            if (Math.abs(npc.z - racer.z) < 20 && Math.abs(npc.x - nextX) < 2.3) {
+              laneClear = false;
+              break;
+            }
+          }
+          if (laneClear) {
+            racer.targetLane = nextLane;
+            break;
+          }
         }
+        racer.targetOffsetZ = minOff + Math.random() * (maxOff - minOff);
         racer.hazardsOn = false;
         racer.combo = Math.min(
           diff.scoreRate * 5.2 + 1.5,
@@ -829,19 +1186,37 @@ setInterval(() => {
         racer.score += Math.round((70 + Math.random() * 140) * racer.combo * diff.scoreRate * 0.45);
       }
 
+      const botHazardOpts = {
+        roadSplitsEnabled: room.settings.roadSplitsEnabled,
+        constructionZonesEnabled: room.settings.constructionZonesEnabled,
+      };
+      if (isLaneBlockedByRoadHazard(racer.targetLane ?? 2, racer.z, 130, room.settings.mapId, botHazardOpts)) {
+        const curL = racer.targetLane ?? 2;
+        const [sMin, sMax] = getSafeLaneRangeAtZ(racer.z, 130, room.settings.mapId, botHazardOpts);
+        const alt =
+          curL + 1 <= sMax && !isLaneBlockedByRoadHazard(curL + 1, racer.z, 130, room.settings.mapId, botHazardOpts)
+            ? curL + 1
+            : curL - 1 >= sMin && !isLaneBlockedByRoadHazard(curL - 1, racer.z, 130, room.settings.mapId, botHazardOpts)
+              ? curL - 1
+              : sMin;
+        racer.targetLane = alt;
+      }
+
       const targetX = laneToX(racer.targetLane ?? 2);
       const dx = targetX - racer.x;
       const steerSpeed = (3.4 + diff.weaveSkill * 1.8) * dt;
       const stepX = Math.sign(dx) * Math.min(Math.abs(dx), steerSpeed);
       racer.x += stepX;
+      const botSep = clampCarOutsideRoadHazards(racer.x, racer.z, 1.0, room.settings.mapId, botHazardOpts, 0);
+      if (botSep.hitSeparator) racer.x = botSep.x;
       racer.yaw = Math.abs(dx) > 0.14 ? -Math.sign(dx) * 0.085 : racer.yaw * 0.85;
 
-      // Enforce solid physical separation against NPC traffic so bots never phase through or hit humans through NPCs!
       resolveBotVsNpcCollisions(
         racer,
         room.traffic.npcs,
         room.settings.mapId,
-        room.settings.oncomingTraffic
+        room.settings.oncomingTraffic,
+        botHazardOpts
       );
 
       racer.score += Math.round((racer.speedKmh / 200) * 12 * diff.scoreRate * dt * 10);
@@ -849,10 +1224,14 @@ setInterval(() => {
     }
     }
 
-    // 4. Server-authoritative Cops & Robbers Pursuit / Bust detection (works for BOTH AI Patrol & PvP Player Cop!)
-    if (room.phase === 'racing' && isCopsMode && room.headstartRemainingSec <= 0) {
-      const cops = Array.from(room.racers.values()).filter((r) => r.role === 'cop' && !r.passiveMode);
-      const robbers = Array.from(room.racers.values()).filter((r) => r.role === 'robber' && !r.passiveMode);
+    // 4. Server-authoritative Cops & Robbers Robber HP Pursuit / Bust / PvP Cop Conversion
+    if (room.phase === 'racing' && isCopsMode && !isStartHold && room.headstartRemainingSec <= 0) {
+      const cops = Array.from(room.racers.values()).filter(
+        (r) => r.role === 'cop' && !r.passiveMode && !r.inLobby
+      );
+      const robbers = Array.from(room.racers.values()).filter(
+        (r) => r.role === 'robber' && !r.passiveMode && !r.bustedOut && !r.inLobby
+      );
 
       for (const robber of robbers) {
         let closestCop: RacerRecord | null = null;
@@ -860,48 +1239,112 @@ setInterval(() => {
         for (const cop of cops) {
           const dz = Math.abs(cop.z - robber.z);
           const dx = Math.abs(cop.x - robber.x);
-          const dist = Math.hypot(dx * 1.35, dz);
+          const dist = Math.hypot(dx * 1.25, dz);
           if (dist < closestDist) {
             closestDist = dist;
             closestCop = cop;
           }
         }
 
-        if (closestCop && closestDist < 17) {
-          const rate = closestDist < 8.5 ? 36 : 22;
-          robber.bustProgress = Math.min(100, robber.bustProgress + rate * dt);
+        const inHeliBeam = room.heliActive && Math.abs(robber.x - room.heliSpotX) < 3.4;
+        const hpRes = stepRobberPursuitHp({
+          hp: robber.hp,
+          wasPursued: Boolean(robber.pursuedByName),
+          closestCopDist: closestDist,
+          robberSpeedKmh: robber.speedKmh,
+          dt,
+          inHeliSpotlight: inHeliBeam,
+        });
+        robber.hp = hpRes.hp;
+        robber.bustProgress = hpRes.bustProgress;
+        if (hpRes.isBeingBusted && closestCop) {
           robber.pursuedByName = closestCop.name;
-          if (robber.bustProgress >= 100) {
-            robber.bustProgress = 0;
+        } else if (hpRes.evaded) {
+          robber.evasions += 1;
+          robber.score += 1500;
+          robber.pursuedByName = '';
+          broadcastRoom(room, {
+            type: 'room:event',
+            kind: 'evade',
+            robberId: robber.id,
+            robberName: robber.name,
+            message: `${robber.name} EVADED PURSUIT! (+1,500)`,
+          });
+        } else if (closestDist > 34) {
+          robber.pursuedByName = '';
+        }
+
+        if (hpRes.busted && (closestCop || inHeliBeam)) {
+          const busterName = closestCop?.name ?? 'AIR SUPPORT';
+          const busterId = closestCop?.id ?? 'heli';
+          if (closestCop) {
             closestCop.busts += 1;
             closestCop.score += 3500;
-            robber.score = Math.max(0, robber.score - 1200);
+          }
+
+          if (room.settings.gameMode === 'cops_robbers_pvp') {
+            const turnToCop = room.settings.pvpCaughtMode !== 'spectate';
+            if (turnToCop) {
+              robber.role = 'cop';
+              robber.sirenOn = true;
+              robber.hp = 100;
+              robber.bustProgress = 0;
+              robber.pursuedByName = '';
+            } else {
+              robber.bustedOut = true;
+              robber.hp = 0;
+              robber.bustProgress = 100;
+              robber.pursuedByName = '';
+            }
+            const remainingRobbers = Array.from(room.racers.values()).filter(
+              (r) => r.role === 'robber' && !r.inLobby && !r.bustedOut
+            ).length;
+
             broadcastRoom(room, {
               type: 'room:event',
               kind: 'bust',
-              copId: closestCop.id,
-              copName: closestCop.name,
+              mode: 'cops_robbers_pvp',
+              convertedToCop: turnToCop,
+              spectateMode: !turnToCop,
+              remainingRobbers,
+              copId: busterId,
+              copName: busterName,
               robberId: robber.id,
               robberName: robber.name,
-              message: `${closestCop.name} BUSTED ${robber.name}! (+3,500)`,
+              message: turnToCop
+                ? `${busterName} BUSTED ${robber.name}! SWITCHED TO COP SIDE!`
+                : `${busterName} BUSTED ${robber.name}! NOW SPECTATING!`,
             });
-          }
-        } else {
-          if (robber.bustProgress > 35 && closestDist > 26) {
-            robber.evasions += 1;
-            robber.score += 1500;
+
+            if (remainingRobbers === 0) {
+              startNextPvpRound('cops', 'ALL ROBBERS BUSTED — COPS WIN!');
+              break;
+            }
+          } else {
+            robber.bustedOut = true;
+            robber.hp = 0;
+            robber.bustProgress = 100;
+            robber.score = Math.max(0, robber.score - 500);
+            const activeHumanRobbers = humans.filter(
+              (h) => !h.inLobby && !h.bustedOut && h.role === 'robber'
+            ).length;
+            const isMpSpectate = humans.length > 1 && activeHumanRobbers > 0;
             broadcastRoom(room, {
               type: 'room:event',
-              kind: 'evade',
+              kind: 'bust',
+              mode: 'cops_robbers',
+              convertedToCop: false,
+              spectateMode: isMpSpectate,
+              remainingRobbers: activeHumanRobbers,
+              copId: busterId,
+              copName: busterName,
               robberId: robber.id,
               robberName: robber.name,
-              message: `${robber.name} EVADED PURSUIT! (+1,500)`,
+              message: isMpSpectate
+                ? `${busterName} BUSTED ${robber.name}! SPECTATING SURVIVORS!`
+                : `${busterName} BUSTED ${robber.name}!`,
             });
-            robber.bustProgress = 0;
-          } else {
-            robber.bustProgress = Math.max(0, robber.bustProgress - 22 * dt);
           }
-          robber.pursuedByName = '';
         }
       }
     }
@@ -922,10 +1365,15 @@ setInterval(() => {
         roomCode: room.code,
         hostId: room.hostId,
         roomPhase: room.phase,
+        globalPaused: room.globalPaused,
+        globalPausedBy: room.globalPausedBy,
         settings: room.settings,
         sessionRemainingSec: Math.round(room.sessionRemainingSec),
         countdownRemainingSec: Math.round(room.countdownRemainingSec * 10) / 10,
         headstartRemainingSec: Math.ceil(room.headstartRemainingSec),
+        heatLevel: room.heatLevel,
+        heliActive: room.heliActive,
+        heliSpotX: Math.round(room.heliSpotX * 100) / 100,
         copPlayerName: copRecord?.name ?? '',
         crewState: {
           crewScore: room.crewScore,
@@ -1667,6 +2115,8 @@ async function startServer() {
         combo: 1.0,
         busts: 0,
         evasions: 0,
+        hp: 100,
+        bustedOut: false,
         bustProgress: 0,
         pursuedByName: '',
         lastUpdated: now,
@@ -1676,7 +2126,7 @@ async function startServer() {
       room.racers.set(clientId, record);
 
       const humanCount = Array.from(room.racers.values()).filter((r) => !r.isBot).length;
-      // In PvP Cops & Robbers, when a 2nd human joins, re-roll random human Cop & start fresh 10s headstart!
+      // In PvP Cops & Robbers, when a 2nd human joins, re-roll random human Cop & start fresh headstart!
       if (room.settings.gameMode === 'cops_robbers_pvp' && humanCount === 2) {
         room.pvpCopId = '';
       }
@@ -1684,14 +2134,17 @@ async function startServer() {
 
       if (humanCount === 1) {
         let botIdx = 0;
-        const startFormation: Array<[number, number]> = [
-          [1, 22],
-          [3, 38],
-          [0, 58],
-          [4, -14],
-          [2, 74],
-          [1, -30],
-        ];
+        const isAiCops = room.settings.gameMode === 'cops_robbers';
+        const startFormation: Array<[number, number]> = isAiCops
+          ? REAR_COP_FORMATION
+          : [
+              [1, 22],
+              [3, 38],
+              [0, 58],
+              [4, -14],
+              [2, 74],
+              [1, -30],
+            ];
         for (const r of room.racers.values()) {
           if (!r.isBot) continue;
           const [lane, offsetZ] = startFormation[botIdx % startFormation.length];
@@ -1699,9 +2152,14 @@ async function startServer() {
           r.targetLane = lane;
           r.z = record.z + offsetZ;
           r.targetOffsetZ = offsetZ;
-          r.speedKmh = record.speedKmh;
+          r.speedKmh = isAiCops ? record.speedKmh + 14 : record.speedKmh;
           botIdx++;
         }
+      }
+
+      if (room.settings.gameMode === 'cops_robbers_pvp' && record.role === 'cop' && room.headstartRemainingSec > 0) {
+        record.z = record.z - 14;
+        record.speedKmh = 0;
       }
 
       ws.send(
@@ -1715,9 +2173,9 @@ async function startServer() {
           isHost: room.hostId === clientId,
           hostId: room.hostId,
           role: record.role,
-          spawnX: startX,
-          spawnZ: startZ,
-          spawnSpeedKmh: startSpeedKmh,
+          spawnX: record.x,
+          spawnZ: record.z,
+          spawnSpeedKmh: record.speedKmh,
           settings: room.settings,
           traffic: room.phase === 'racing' ? serializeTrafficPackets(room.traffic) : [],
           racers: Array.from(room.racers.values()).map((r) => serializeRacer(r, room, now, true)),
@@ -1839,18 +2297,134 @@ async function startServer() {
         return;
       }
 
+      if (msg.type === 'room:global_pause') {
+        if (currentRoom.hostId !== clientId) return;
+        const nextPaused = typeof msg.paused === 'boolean' ? msg.paused : !currentRoom.globalPaused;
+        currentRoom.globalPaused = nextPaused;
+        currentRoom.globalPausedBy = nextPaused ? racer.name : '';
+        broadcastRoom(currentRoom, {
+          type: 'room:event',
+          kind: 'info',
+          message: nextPaused
+            ? `GAME PAUSED BY HOST (${racer.name})`
+            : `GAME RESUMED BY HOST (${racer.name})`,
+        });
+        return;
+      }
+
+      if (msg.type === 'room:return_lobby') {
+        if (currentRoom.hostId !== clientId) return;
+        currentRoom.phase = 'lobby';
+        currentRoom.globalPaused = false;
+        currentRoom.globalPausedBy = '';
+        currentRoom.pursuitElapsedSec = 0;
+        currentRoom.heatLevel = 1;
+        currentRoom.heliActive = false;
+        currentRoom.nextRoadblockZ = 550;
+        for (const r of currentRoom.racers.values()) {
+          if (!r.isBot) {
+            r.inLobby = true;
+            r.bustedOut = false;
+            r.hp = 100;
+            r.bustProgress = 0;
+            r.pursuedByName = '';
+          }
+        }
+        broadcastRoom(currentRoom, {
+          type: 'room:returned_lobby',
+          roomCode: currentRoom.code,
+          hostId: currentRoom.hostId,
+          settings: currentRoom.settings,
+          byName: racer.name,
+        });
+        return;
+      }
+
+      if (msg.type === 'player:return_lobby') {
+        racer.inLobby = true;
+        racer.bustedOut = false;
+        racer.pursuedByName = '';
+        broadcastRoom(currentRoom, {
+          type: 'room:event',
+          kind: 'info',
+          message: `${racer.name} RETURNED TO PARTY LOBBY`,
+        });
+        return;
+      }
+
+      if (msg.type === 'cop:ability') {
+        if (racer.role !== 'cop' || racer.inLobby || racer.passiveMode) return;
+        const ability = msg.ability === 'pit_ram' ? 'pit_ram' : 'emp';
+        const nowTs = Date.now();
+        if (ability === 'emp') {
+          if (nowTs < (racer.empReadyAt ?? 0)) return;
+          racer.empReadyAt = nowTs + COP_EMP_COOLDOWN_SEC * 1000;
+          racer.empActiveUntil = nowTs + 950;
+          let hits = 0;
+          for (const other of currentRoom.racers.values()) {
+            if (other.id === racer.id || other.role !== 'robber' || other.inLobby || other.bustedOut || other.passiveMode) {
+              continue;
+            }
+            const dist = Math.hypot((other.x - racer.x) * 1.2, other.z - racer.z);
+            if (dist <= COP_EMP_RADIUS_M) {
+              hits++;
+              if (other.isBot) {
+                other.speedKmh = Math.max(105, other.speedKmh - 42);
+                other.isBoosting = false;
+              } else {
+                const targetWs = currentRoom.clients.get(other.id);
+                if (targetWs && targetWs.readyState === WebSocket.OPEN) {
+                  targetWs.send(
+                    JSON.stringify({
+                      type: 'player:emp_hit',
+                      byName: racer.name,
+                      durationSec: COP_EMP_DISABLE_SEC,
+                    })
+                  );
+                }
+              }
+            }
+          }
+          broadcastRoom(currentRoom, {
+            type: 'room:event',
+            kind: 'info',
+            message:
+              hits > 0
+                ? `${racer.name} FIRED SIREN EMP — ${hits} TARGET${hits > 1 ? 'S' : ''} JAMMED!`
+                : `${racer.name} FIRED SIREN EMP PULSE!`,
+          });
+        } else {
+          if (nowTs < (racer.pitRamReadyAt ?? 0)) return;
+          racer.pitRamReadyAt = nowTs + COP_PIT_RAM_COOLDOWN_SEC * 1000;
+          racer.pitRamUntil = nowTs + COP_PIT_RAM_DURATION_SEC * 1000;
+          broadcastRoom(currentRoom, {
+            type: 'room:event',
+            kind: 'info',
+            message: `${racer.name} ACTIVATED PIT RAM BURST!`,
+          });
+        }
+        return;
+      }
+
       if (msg.type === 'room:launch') {
         if (currentRoom.hostId !== clientId) return;
         const isStanding = currentRoom.settings.startType === 'standing';
         currentRoom.phase = 'racing';
+        currentRoom.globalPaused = false;
+        currentRoom.globalPausedBy = '';
+        currentRoom.pursuitElapsedSec = 0;
+        currentRoom.heatLevel = 1;
+        currentRoom.heliActive = false;
+        currentRoom.nextRoadblockZ = 550;
         currentRoom.sessionRemainingSec =
           GAME_MODES[currentRoom.settings.gameMode]?.durationSec ?? 0;
         currentRoom.countdownRemainingSec = isStanding ? 3.5 : 0;
         currentRoom.headstartRemainingSec =
-          currentRoom.settings.gameMode === 'cops_robbers_pvp' ? 10 : 0;
+          currentRoom.settings.gameMode === 'cops_robbers_pvp' ? PVP_COP_HEADSTART_SEC : 0;
         currentRoom.crewScore = 0;
         currentRoom.crewCombo = 1.0;
         currentRoom.lastCrewCrashBy = '';
+        reconcileRoomBotsAndRoles(currentRoom, true, true);
 
         seedInitialTraffic(
           currentRoom.traffic,
@@ -1864,49 +2438,64 @@ async function startServer() {
         const spawnPositions: Record<string, { x: number; z: number; speedKmh: number }> = {};
         let humanIdx = 0;
         let botIdx = 0;
-        const botFormation: Array<[number, number]> = isStanding
-          ? [
-              [1, 9],
-              [3, 9],
-              [0, 18],
-              [4, 18],
-              [2, 27],
-              [1, -9],
-            ]
-          : [
-              [1, 22],
-              [3, 38],
-              [0, 58],
-              [4, -14],
-              [2, 74],
-              [1, -30],
-            ];
+        const isAiCopsMode = currentRoom.settings.gameMode === 'cops_robbers';
+        const isPvpCopsMode = currentRoom.settings.gameMode === 'cops_robbers_pvp';
+        const botFormation: Array<[number, number]> = isAiCopsMode
+          ? REAR_COP_FORMATION
+          : isStanding
+            ? [
+                [1, 9],
+                [3, 9],
+                [0, 18],
+                [4, 18],
+                [2, 27],
+                [1, -9],
+              ]
+            : [
+                [1, 22],
+                [3, 38],
+                [0, 58],
+                [4, -14],
+                [2, 74],
+                [1, -30],
+              ];
         const [safeMinLane, safeMaxLane] = getSafeLaneRangeAtZ(0, 60, currentRoom.settings.mapId);
         const spanLanes = Math.max(1, safeMaxLane - safeMinLane + 1);
 
         for (const r of currentRoom.racers.values()) {
           if (!r.isBot) {
-            const lane = safeMinLane + (humanIdx % spanLanes);
-            const z = -(Math.floor(humanIdx / spanLanes) * 9);
+            const lane = isPvpCopsMode && r.role === 'cop' ? 2 : safeMinLane + (humanIdx % spanLanes);
+            const z =
+              isPvpCopsMode && r.role === 'cop'
+                ? -14
+                : isPvpCopsMode
+                  ? Math.floor(humanIdx / spanLanes) * 9
+                  : -(Math.floor(humanIdx / spanLanes) * 9);
             r.inLobby = false;
             r.x = laneToX(lane);
             r.z = z;
-            r.speedKmh = isStanding ? 0 : 182;
+            r.speedKmh = isStanding || (isPvpCopsMode && r.role === 'cop') ? 0 : 182;
             r.yaw = 0;
             r.score = 0;
             r.combo = 1.0;
+            r.hp = 100;
+            r.bustedOut = false;
             r.bustProgress = 0;
+            r.pursuedByName = '';
             spawnPositions[r.id] = { x: r.x, z: r.z, speedKmh: r.speedKmh };
-            humanIdx++;
+            if (!(isPvpCopsMode && r.role === 'cop')) humanIdx++;
           } else {
             const [lane, offsetZ] = botFormation[botIdx % botFormation.length];
             r.x = laneToX(lane);
             r.targetLane = lane;
             r.z = offsetZ;
             r.targetOffsetZ = offsetZ;
-            r.speedKmh = isStanding ? 0 : 186;
+            r.speedKmh = isStanding ? 0 : isAiCopsMode ? 202 : 186;
             r.score = 0;
             r.combo = 1.0;
+            r.hp = 100;
+            r.bustedOut = false;
+            r.bustProgress = 0;
             botIdx++;
           }
         }
@@ -1976,7 +2565,8 @@ async function startServer() {
         if (typeof msg.hazardsOn === 'boolean') racer.hazardsOn = msg.hazardsOn;
         if (typeof msg.highBeamsOn === 'boolean') racer.highBeamsOn = msg.highBeamsOn;
         if (typeof msg.sirenOn === 'boolean') racer.sirenOn = msg.sirenOn;
-        if (typeof msg.passiveMode === 'boolean') racer.passiveMode = msg.passiveMode;
+        // Ghost / Passive Mode is strictly disabled in Multiplayer lobbies!
+        racer.passiveMode = false;
         if (typeof msg.score === 'number' && Number.isFinite(msg.score)) racer.score = Math.max(0, msg.score);
         if (typeof msg.combo === 'number' && Number.isFinite(msg.combo)) racer.combo = Math.max(1, Math.min(12, msg.combo));
         if (typeof msg.carModel === 'string') racer.carModel = msg.carModel as PlayerCarModel;
@@ -2021,6 +2611,29 @@ async function startServer() {
             );
           }
         }
+
+        // Apply Cop-vs-Robber ram damage to Robber HP (cooldown-guarded so one scrape doesn't multi-proc!)
+        const isCrActive =
+          (currentRoom.settings.gameMode === 'cops_robbers' ||
+            currentRoom.settings.gameMode === 'cops_robbers_pvp') &&
+          currentRoom.headstartRemainingSec <= 0;
+        if (isCrActive) {
+          const copSide = racer.role === 'cop' ? racer : target.role === 'cop' ? target : null;
+          const robSide = racer.role === 'robber' ? racer : target.role === 'robber' ? target : null;
+          const hitNow = Date.now();
+          if (copSide && robSide && !robSide.bustedOut && hitNow - (robSide.lastCopHitAt ?? 0) > 850) {
+            robSide.lastCopHitAt = hitNow;
+            const copPitActive = (copSide.pitRamUntil ?? 0) > hitNow;
+            const dmg = computeCopRamHpDamage(
+              Math.abs(copSide.speedKmh - robSide.speedKmh),
+              pushVx,
+              copPitActive
+            );
+            robSide.hp = Math.max(0, robSide.hp - dmg);
+            robSide.bustProgress = Math.round(100 - robSide.hp);
+            robSide.pursuedByName = copSide.name;
+          }
+        }
         return;
       }
 
@@ -2051,7 +2664,10 @@ async function startServer() {
           targetNpc.crashHazardTimer = Math.max(targetNpc.crashHazardTimer ?? 0, Math.min(6.0, crashHazardTimer));
         }
         if (Number.isFinite(speedKmh)) {
-          targetNpc.speedKmh = Math.max(15, Math.min(245, speedKmh));
+          targetNpc.speedKmh = Math.max(0, Math.min(245, speedKmh));
+        }
+        if (msg.tunnelJackknife === true) {
+          targetNpc.tunnelJackknife = true;
         }
         return;
       }

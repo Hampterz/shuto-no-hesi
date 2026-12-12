@@ -1,74 +1,51 @@
 import React, { useState } from 'react';
-import { Check, Crown, Flag, Home, Link2, Lock, Monitor, Music, Play, RotateCcw, Trophy } from 'lucide-react';
+import {
+  Check,
+  Crown,
+  Flag,
+  Home,
+  Link2,
+  Monitor,
+  Music,
+  Pause,
+  Play,
+  RotateCcw,
+  Siren,
+  Trophy,
+  Users,
+  Wrench,
+} from 'lucide-react';
 import {
   GAME_MODES,
-  GAME_MODE_ORDER,
   GraphicsSettings,
-  MAP_ORDER,
-  MAP_PRESETS,
-  PhysicsTier,
-  PlayerRole,
-  RoomSettings,
   RunSummary,
-  TrafficDensity,
-  TrafficPreset,
-  TrafficSpeedPreset,
-  TuneMode,
   buildRoomInviteUrl,
   kmToMiles,
   kmhToMph,
 } from '../game/types';
-import { WEATHER_ORDER, WEATHER_PRESETS } from '../game/weatherPresets';
+import { SettingTooltip } from './SettingTooltip';
 
 interface PauseModalProps {
   roomCode: string;
   publicOrigin?: string;
   isHost: boolean;
-  settings: RoomSettings;
-  playerRole: PlayerRole;
+  isMultiplayerMatch: boolean;
+  globalPaused: boolean;
+  globalPausedBy: string;
   graphics: GraphicsSettings;
   musicMuted: boolean;
-  onSettingsChange: (patch: Partial<RoomSettings>) => void;
-  onRoleChange: (role: PlayerRole) => void;
+  underglowEnabled?: boolean;
+  onToggleUnderglow?: () => void;
   onGraphicsChange: (patch: Partial<GraphicsSettings>) => void;
   onToggleMusic: () => void;
+  onToggleGlobalPause: () => void;
+  onAdminReturnLobby: () => void;
+  onPlayerReturnLobby: () => void;
   onResume: () => void;
   onRestart: () => void;
   onFinishRun: () => void;
   onReturnTitle: () => void;
 }
-
-const DENSITY_OPTIONS: Array<{ id: TrafficDensity; label: string }> = [
-  { id: 'adaptive', label: 'ADAPTIVE' },
-  { id: 'light', label: 'LIGHT' },
-  { id: 'normal', label: 'MEDIUM' },
-  { id: 'rush_hour', label: 'HEAVY' },
-  { id: 'midnight_jam', label: 'MAX JAM' },
-];
-
-const TRAFFIC_SPEED_OPTIONS: Array<{ id: TrafficSpeedPreset; label: string }> = [
-  { id: 'adaptive', label: 'ADAPTIVE' },
-  { id: 'realistic', label: 'REALISTIC' },
-  { id: 'standard', label: 'STANDARD' },
-  { id: 'fast', label: 'FAST' },
-];
-
-const TRAFFIC_PRESET_OPTIONS: Array<{ id: TrafficPreset; label: string }> = [
-  { id: 'realistic', label: 'REALISTIC' },
-  { id: 'dense', label: 'DENSE 2.0' },
-  { id: 'aggressive', label: 'AGGRESSIVE' },
-];
-
-const PHYSICS_TIERS: Array<{ id: PhysicsTier; label: string }> = [
-  { id: 'spec', label: 'SPEC' },
-  { id: 'tuned', label: 'TUNED' },
-  { id: 'realistic', label: 'SRP REAL' },
-];
-
-const TUNE_MODES: Array<{ id: TuneMode; label: string }> = [
-  { id: 'tuned', label: 'CUSTOM TUNES' },
-  { id: 'stock', label: 'STOCK ONLY' },
-];
 
 function SettingRowHeader({
   title,
@@ -91,531 +68,405 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   roomCode,
   publicOrigin = '',
   isHost,
-  settings,
+  isMultiplayerMatch,
+  globalPaused,
+  globalPausedBy,
   graphics,
   musicMuted,
-  onSettingsChange,
+  underglowEnabled = false,
+  onToggleUnderglow,
   onGraphicsChange,
   onToggleMusic,
+  onToggleGlobalPause,
+  onAdminReturnLobby,
+  onPlayerReturnLobby,
   onResume,
   onRestart,
   onFinishRun,
   onReturnTitle,
 }) => {
   const [copiedInvite, setCopiedInvite] = useState(false);
+
   return (
     <div
-      className="absolute inset-0 z-40 flex items-center justify-center bg-[#04070f]/82 backdrop-blur-[3px] p-4"
+      className="absolute inset-0 z-40 flex items-center justify-center bg-[#04070f]/78 p-4"
       data-testid="pause-modal"
     >
-      <div className="pixel-panel w-full max-w-[600px] max-h-[92vh] overflow-y-auto p-5 bg-[#0a0f1c]/97 space-y-4">
+      <div className="pixel-panel w-full max-w-[540px] max-h-[92vh] overflow-y-auto p-5 bg-[#0a0f1c]/97 space-y-4">
         {/* Header */}
-        <div className="flex items-center justify-between border-b-2 border-[#1f2c46] pb-3">
+        <div className="flex items-center justify-between gap-2 border-b-2 border-[#1f2c46] pb-3">
           <div>
-            <h2 className="font-pixel text-[13px] text-white tracking-wider">PAUSED</h2>
+            <h2 className="font-pixel text-[13px] text-white tracking-wider">
+              {isMultiplayerMatch ? (isHost ? 'PARTY LEADER MENU' : 'MATCH MENU') : 'PAUSED'}
+            </h2>
             <p className="font-retro text-[14.5px] text-cyan-300 leading-none mt-1">
-              LOBBY {roomCode} · {isHost ? 'HOST ADMIN ACTIVE' : 'GUEST (ROOM LOCKED TO HOST)'}
+              {isMultiplayerMatch
+                ? `LOBBY ${roomCode} · ${isHost ? 'ADMIN CONTROLS' : 'MULTIPLAYER DRIVER'}`
+                : 'SOLO EXPRESSWAY RUN'}
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                navigator.clipboard?.writeText(buildRoomInviteUrl(roomCode, publicOrigin)).catch(() => {});
-                setCopiedInvite(true);
-                window.setTimeout(() => setCopiedInvite(false), 1600);
-              }}
-              className="pixel-btn px-3 py-1.5 border-emerald-400 font-pixel text-[7px] text-emerald-200 flex items-center gap-1.5"
-            >
-              {copiedInvite ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
-              {copiedInvite ? 'LINK COPIED!' : 'INVITE LINK'}
-            </button>
-            <button
-              type="button"
-              onClick={onToggleMusic}
-              className={`pixel-btn px-3 py-1.5 font-pixel text-[7px] flex items-center gap-1.5 ${
-                musicMuted ? 'text-slate-400' : 'text-purple-200 border-purple-400'
-              }`}
-            >
-              <Music className="w-3.5 h-3.5" />
-              MUSIC: {musicMuted ? 'OFF' : 'ON'}
-            </button>
+            {isMultiplayerMatch && roomCode && (
+              <SettingTooltip text="Copies a direct join link so friends can hop right into this party lobby.">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(buildRoomInviteUrl(roomCode, publicOrigin)).catch(() => {});
+                    setCopiedInvite(true);
+                    window.setTimeout(() => setCopiedInvite(false), 1600);
+                  }}
+                  className="pixel-btn px-2.5 py-1.5 border-emerald-400 font-pixel text-[7px] text-emerald-200 flex items-center gap-1.5"
+                >
+                  {copiedInvite ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+                  {copiedInvite ? 'COPIED!' : 'INVITE'}
+                </button>
+              </SettingTooltip>
+            )}
+            <SettingTooltip text="Turns the background synthwave soundtrack on or off for your PC only.">
+              <button
+                type="button"
+                onClick={onToggleMusic}
+                className={`pixel-btn px-2.5 py-1.5 font-pixel text-[7px] flex items-center gap-1.5 ${
+                  musicMuted ? 'text-slate-400' : 'text-purple-200 border-purple-400'
+                }`}
+              >
+                <Music className="w-3.5 h-3.5" />
+                MUSIC: {musicMuted ? 'OFF' : 'ON'}
+              </button>
+            </SettingTooltip>
           </div>
         </div>
 
-        {/* Host Admin Live Room Controls — STRICTLY HOST ONLY */}
-        {isHost ? (
-          <div className="bg-[#0e1525] border border-[#24324d] p-3.5 space-y-3">
-            <div className="flex items-center justify-between border-b border-[#1d2b44] pb-2">
-              <div className="flex items-center gap-1.5">
-                <Crown className="w-4 h-4 text-[#fde047]" />
-                <span className="font-pixel text-[8px] text-[#fde047] tracking-widest">
-                  LIVE HOST ADMIN SETTINGS
-                </span>
-              </div>
-              <span className="font-retro text-[13px] text-slate-400">SYNCS TO ALL PLAYERS</span>
+        {/* Live Multiplayer Status Notice */}
+        {isMultiplayerMatch && (
+          <div
+            className={`p-3 border-2 ${
+              globalPaused
+                ? 'bg-[#2a1018] border-rose-500 text-rose-100'
+                : 'bg-[#0c1b30] border-cyan-400/70 text-cyan-100'
+            }`}
+            data-testid="mp-pause-status-banner"
+          >
+            <div className="font-pixel text-[7.5px] tracking-wider flex items-center gap-1.5">
+              {isHost ? (
+                <Crown className="w-3.5 h-3.5 text-[#fde047] shrink-0" />
+              ) : (
+                <Users className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+              )}
+              {globalPaused
+                ? `WORLD FROZEN FOR EVERYONE BY ${globalPausedBy || 'HOST'}`
+                : 'LIVE MATCH — YOUR CAR KEEPS CRUISING STRAIGHT'}
             </div>
-
-            {/* Map */}
-            <div>
-              <SettingRowHeader
-                title="EXPRESSWAY MAP"
-                subtitle="Tokyo route, bridges, tunnels & flyovers"
-                accentClass="text-[#38bdf8]"
-              />
-              <div className="grid grid-cols-3 gap-1.5">
-                {MAP_ORDER.map((mId) => (
-                  <button
-                    key={mId}
-                    type="button"
-                    onClick={() => onSettingsChange({ mapId: mId })}
-                    className={`py-1.5 border font-pixel text-[6.5px] ${
-                      settings.mapId === mId
-                        ? 'border-[#38bdf8] bg-[#162847] text-white'
-                        : 'border-[#24324d] bg-[#090e1a] text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    {MAP_PRESETS[mId].shortLabel}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Mode */}
-            <div>
-              <SettingRowHeader
-                title="GAME MODE"
-                subtitle="Scoring rules, Cops & Robbers, Crew or Sprint"
-                accentClass="text-[#fde047]"
-              />
-              <div className="grid grid-cols-4 gap-1.5">
-                {GAME_MODE_ORDER.map((gmId) => (
-                  <button
-                    key={gmId}
-                    type="button"
-                    onClick={() => onSettingsChange({ gameMode: gmId })}
-                    className={`py-1.5 border font-pixel text-[6px] ${
-                      settings.gameMode === gmId
-                        ? 'border-[#fde047] bg-[#2a2210] text-[#fde047]'
-                        : 'border-[#24324d] bg-[#090e1a] text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    {GAME_MODES[gmId].shortLabel}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Weather & Night Lighting */}
-            <div>
-              <SettingRowHeader
-                title="WEATHER & NIGHT LIGHTING"
-                subtitle="Includes pitch-black Dark Night headlights mode"
-                accentClass="text-cyan-300"
-              />
-              <div className="grid grid-cols-3 gap-1.5">
-                {WEATHER_ORDER.map((wId) => (
-                  <button
-                    key={wId}
-                    type="button"
-                    onClick={() => onSettingsChange({ weather: wId })}
-                    className={`py-1.5 border font-pixel text-[6.5px] ${
-                      settings.weather === wId
-                        ? 'border-[#38bdf8] bg-[#162847] text-white'
-                        : 'border-[#24324d] bg-[#090e1a] text-slate-300 hover:border-slate-500'
-                    }`}
-                    data-testid={`pause-weather-${wId}`}
-                  >
-                    {WEATHER_PRESETS[wId].shortLabel}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Oncoming 2-Lane Traffic Toggle */}
-            <div>
-              <SettingRowHeader
-                title="ONCOMING TRAFFIC LANES"
-                subtitle="2-lane wrong-way highway across center divider (+2.2x flow score)"
-                accentClass="text-amber-300"
-              />
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onSettingsChange({ oncomingTraffic: true })}
-                  className={`py-1.5 border font-pixel text-[6.5px] ${
-                    settings.oncomingTraffic
-                      ? 'border-amber-400 bg-[#2e1e0c] text-amber-200'
-                      : 'border-[#24324d] bg-[#090e1a] text-slate-400'
-                  }`}
-                  data-testid="pause-oncoming-on"
-                >
-                  ON · 2-LANE +2.2X BONUS
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSettingsChange({ oncomingTraffic: false })}
-                  className={`py-1.5 border font-pixel text-[6.5px] ${
-                    !settings.oncomingTraffic
-                      ? 'border-[#38bdf8] bg-[#162847] text-white'
-                      : 'border-[#24324d] bg-[#090e1a] text-slate-400'
-                  }`}
-                  data-testid="pause-oncoming-off"
-                >
-                  OFF · ONE-WAY HIGHWAY
-                </button>
-              </div>
-            </div>
-
-            {/* Traffic Density */}
-            <div>
-              <SettingRowHeader
-                title="TRAFFIC DENSITY"
-                subtitle="How packed the highway lanes feel (Adaptive ebbs & swells)"
-                accentClass="text-[#f97316]"
-              />
-              <div className="grid grid-cols-5 gap-1">
-                {DENSITY_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onSettingsChange({ density: opt.id })}
-                    className={`py-1.5 border font-pixel text-[6px] ${
-                      settings.density === opt.id
-                        ? 'border-[#f97316] bg-[#331a0d] text-white'
-                        : 'border-[#24324d] bg-[#090e1a] text-slate-300'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Traffic Speed */}
-            <div>
-              <SettingRowHeader
-                title="NPC TRAFFIC SPEED"
-                subtitle="Commuter pace (Adaptive spawns slowpokes & street racers)"
-                accentClass="text-sky-300"
-              />
-              <div className="grid grid-cols-4 gap-1">
-                {TRAFFIC_SPEED_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onSettingsChange({ trafficSpeed: opt.id })}
-                    className={`py-1.5 border font-pixel text-[6px] ${
-                      settings.trafficSpeed === opt.id
-                        ? 'border-[#38bdf8] bg-[#162847] text-white'
-                        : 'border-[#24324d] bg-[#090e1a] text-slate-300'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Traffic Behavior */}
-            <div>
-              <SettingRowHeader
-                title="TRAFFIC AI BEHAVIOR"
-                subtitle="Lane-change frequency, merging & commuter reactions"
-                accentClass="text-orange-300"
-              />
-              <div className="grid grid-cols-3 gap-1">
-                {TRAFFIC_PRESET_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onSettingsChange({ trafficPreset: opt.id })}
-                    className={`py-1.5 border font-pixel text-[6.5px] ${
-                      settings.trafficPreset === opt.id
-                        ? 'border-[#f97316] bg-[#331a0d] text-[#fde047]'
-                        : 'border-[#24324d] bg-[#090e1a] text-slate-300'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Physics Tier */}
-            <div>
-              <SettingRowHeader
-                title="HANDLING & PHYSICS TIER"
-                subtitle="Planted Spec grip vs realistic SRP wet weight transfer"
-                accentClass="text-purple-300"
-              />
-              <div className="grid grid-cols-3 gap-1">
-                {PHYSICS_TIERS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onSettingsChange({ physicsTier: opt.id })}
-                    className={`py-1.5 border font-pixel text-[6.5px] ${
-                      settings.physicsTier === opt.id
-                        ? 'border-purple-400 bg-[#26143d] text-white'
-                        : 'border-[#24324d] bg-[#090e1a] text-slate-300'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Start Type */}
-            <div>
-              <SettingRowHeader
-                title="START TYPE"
-                subtitle="113 MPH rolling start or 3-2-1-GO starting line grid"
-                accentClass="text-[#fde047]"
-              />
-              <div className="grid grid-cols-2 gap-1.5">
-                {(
-                  [
-                    { id: 'rolling', label: 'ROLLING START' },
-                    { id: 'standing', label: 'STARTING LINE' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onSettingsChange({ startType: opt.id })}
-                    className={`py-1.5 border font-pixel text-[6.5px] ${
-                      (settings.startType ?? 'rolling') === opt.id
-                        ? 'border-[#fde047] bg-[#2a220c] text-[#fde047]'
-                        : 'border-[#24324d] bg-[#090e1a] text-slate-300'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Lobby Tuning Policy */}
-            <div>
-              <SettingRowHeader
-                title="GARAGE TUNING POLICY"
-                subtitle="Use custom garage builds or force equal OEM stock cars"
-                accentClass="text-amber-300"
-              />
-              <div className="grid grid-cols-2 gap-1.5">
-                {TUNE_MODES.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onSettingsChange({ tuneMode: opt.id })}
-                    className={`py-1.5 border font-pixel text-[6.5px] ${
-                      settings.tuneMode === opt.id
-                        ? 'border-amber-400 bg-[#2e200b] text-amber-200'
-                        : 'border-[#24324d] bg-[#090e1a] text-slate-300'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="bg-[#0e1525] border border-[#24324d] p-3 flex items-center gap-2.5">
-            <Lock className="w-4 h-4 text-amber-300 shrink-0" />
-            <div className="font-retro text-[14.5px] text-slate-300 leading-tight">
-              <strong className="text-amber-200">LOBBY SETTINGS LOCKED TO HOST:</strong>{' '}
-              {MAP_PRESETS[settings.mapId]?.shortLabel} · {GAME_MODES[settings.gameMode]?.shortLabel}{' '}
-              · {settings.tuneMode === 'stock' ? 'STOCK ONLY' : 'CUSTOM TUNES'}
-            </div>
+            <p className="font-retro text-[13.5px] text-slate-300 mt-1 leading-snug">
+              {isHost
+                ? 'Game settings are edited in the Party Lobby. Freeze the match for everyone below, or return everyone to the Party Lobby to change maps and modes.'
+                : 'Opening this menu does not freeze the server. Return to the Party Lobby anytime to wait, switch cars, or tune in the Garage.'}
+            </p>
           </div>
         )}
 
-        {/* Per-Player Local Graphics Settings (always editable by every player!) */}
+        {/* Multiplayer Action Buttons */}
+        {isMultiplayerMatch ? (
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={onResume}
+              className="pixel-btn pixel-btn-primary w-full py-3 font-pixel text-[9.5px] text-white flex items-center justify-center gap-2"
+              data-testid="pause-resume-btn"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              CLOSE MENU &amp; DRIVE
+            </button>
+
+            {isHost ? (
+              <>
+                <SettingTooltip
+                  className="w-full"
+                  text="Freezes or unfreezes traffic, timers, and every player's car simultaneously across the whole lobby."
+                >
+                  <button
+                    type="button"
+                    onClick={onToggleGlobalPause}
+                    className={`pixel-btn w-full py-2.5 font-pixel text-[8px] flex items-center justify-center gap-2 ${
+                      globalPaused
+                        ? 'border-emerald-400 bg-[#0d2b20] text-emerald-200'
+                        : 'border-amber-400 bg-[#2b1e0b] text-amber-200'
+                    }`}
+                    data-testid="admin-global-freeze-btn"
+                  >
+                    <Pause className="w-3.5 h-3.5" />
+                    {globalPaused ? 'UNFREEZE GAME FOR EVERYONE' : 'FREEZE GAME FOR EVERYONE'}
+                  </button>
+                </SettingTooltip>
+
+                <SettingTooltip
+                  className="w-full"
+                  text="Pulls every player back to the Party Lobby so you can edit maps, game modes, weather, or traffic settings and relaunch."
+                >
+                  <button
+                    type="button"
+                    onClick={onAdminReturnLobby}
+                    className="pixel-btn w-full py-2.5 border-[#38bdf8] bg-[#102442] text-cyan-200 font-pixel text-[8px] flex items-center justify-center gap-2"
+                    data-testid="admin-return-lobby-btn"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    RETURN EVERYONE TO PARTY LOBBY
+                  </button>
+                </SettingTooltip>
+              </>
+            ) : (
+              <SettingTooltip
+                className="w-full"
+                text="Leave the active highway and wait inside the Party Lobby. You can view the player list, check the map, and open Garage to switch or tune your car."
+              >
+                <button
+                  type="button"
+                  onClick={onPlayerReturnLobby}
+                  className="pixel-btn w-full py-2.5 border-[#38bdf8] bg-[#102442] text-cyan-200 font-pixel text-[8px] flex items-center justify-center gap-2"
+                  data-testid="player-return-lobby-btn"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  RETURN TO PARTY LOBBY (PICK &amp; TUNE CAR)
+                </button>
+              </SettingTooltip>
+            )}
+          </div>
+        ) : (
+          /* Solo Action Buttons */
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onResume}
+              className="pixel-btn pixel-btn-primary col-span-2 py-3 font-pixel text-[9.5px] text-white flex items-center justify-center gap-2"
+              data-testid="pause-resume-btn"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              RESUME RUN
+            </button>
+            <button
+              type="button"
+              onClick={onRestart}
+              className="pixel-btn py-2.5 font-pixel text-[7.5px] text-slate-200 flex items-center justify-center gap-1.5"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              RESTART
+            </button>
+            <button
+              type="button"
+              onClick={onFinishRun}
+              className="pixel-btn py-2.5 font-pixel text-[7.5px] text-amber-200 flex items-center justify-center gap-1.5"
+            >
+              <Flag className="w-3.5 h-3.5" />
+              END RUN
+            </button>
+            <button
+              type="button"
+              onClick={onReturnTitle}
+              className="pixel-btn col-span-2 py-2.5 font-pixel text-[7.5px] text-slate-300 flex items-center justify-center gap-1.5"
+            >
+              <Home className="w-3.5 h-3.5" />
+              RETURN TO HOME
+            </button>
+          </div>
+        )}
+
+        {/* Per-Player Local Graphics Settings (always safe & client-only, with 1s hover tooltips!) */}
         <div className="bg-[#0e1525] border border-[#24324d] p-3.5 space-y-3">
           <div className="flex items-center justify-between border-b border-[#1d2b44] pb-2">
             <div className="flex items-center gap-1.5">
               <Monitor className="w-4 h-4 text-cyan-300" />
               <span className="font-pixel text-[8px] text-cyan-300 tracking-widest">
-                YOUR LOCAL GRAPHICS SETTINGS
+                LOCAL GRAPHICS (YOUR PC)
               </span>
             </div>
-            <span className="font-retro text-[13px] text-slate-400">ONLY AFFECTS YOUR PC</span>
+            <span className="font-retro text-[13px] text-slate-400">HOVER 1S FOR INFO</span>
           </div>
 
-          <div>
-            <SettingRowHeader
-              title="PIXEL RESOLUTION"
-              subtitle="Sharpness vs retro pixel look & frame rate"
-              accentClass="text-cyan-200"
-            />
-            <div className="grid grid-cols-3 gap-1.5">
-              {(
-                [
-                  { id: '16bit', label: '16-BIT' },
-                  { id: '32bit', label: '32-BIT' },
-                  { id: 'crisp', label: 'CRISP HD' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onGraphicsChange({ resolution: opt.id })}
-                  className={`py-1.5 border font-pixel text-[6.5px] ${
-                    graphics.resolution === opt.id
-                      ? 'border-cyan-400 bg-[#162847] text-white'
-                      : 'border-[#24324d] bg-[#090e1a] text-slate-300'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <SettingRowHeader
-              title="HIGHWAY DRAW DISTANCE"
-              subtitle="How far down the expressway skyline & cars render"
-              accentClass="text-amber-200"
-            />
-            <div className="grid grid-cols-3 gap-1.5">
-              {(
-                [
-                  { id: 'standard', label: 'STANDARD' },
-                  { id: 'far', label: 'FAR' },
-                  { id: 'ultra', label: 'ULTRA' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onGraphicsChange({ viewDistance: opt.id })}
-                  className={`py-1.5 border font-pixel text-[6.5px] ${
-                    graphics.viewDistance === opt.id
-                      ? 'border-amber-400 bg-[#2d200d] text-amber-200'
-                      : 'border-[#24324d] bg-[#090e1a] text-slate-300'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-1">
+          <SettingTooltip text="Changes internal render resolution. Lower pixel modes give a chunky arcade look and boost FPS on older laptops.">
+            <div>
               <SettingRowHeader
-                title="MAX FPS LIMIT"
-                subtitle="Up to 165 FPS · time &amp; physics stay decoupled from FPS"
-                accentClass="text-emerald-200"
+                title="PIXEL RESOLUTION"
+                subtitle="Sharpness vs retro pixel look & FPS"
+                accentClass="text-cyan-200"
               />
-              <span
-                className="px-2 py-0.5 border border-emerald-400/70 bg-[#0b261d] font-pixel text-[7px] text-emerald-200 shrink-0"
-                data-testid="settings-max-fps-value"
-              >
-                {graphics.maxFps ?? 165} FPS
-              </span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: '16bit', label: '16-BIT' },
+                    { id: '32bit', label: '32-BIT' },
+                    { id: 'crisp', label: 'CRISP HD' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onGraphicsChange({ resolution: opt.id })}
+                    className={`py-1.5 border font-pixel text-[6.5px] ${
+                      graphics.resolution === opt.id
+                        ? 'border-cyan-400 bg-[#162847] text-white'
+                        : 'border-[#24324d] bg-[#090e1a] text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <input
-              type="range"
-              min={30}
-              max={165}
-              step={5}
-              value={graphics.maxFps ?? 165}
-              data-testid="settings-max-fps-slider"
-              onChange={(e) =>
-                onGraphicsChange({
-                  maxFps: Math.max(30, Math.min(165, Number(e.target.value))),
-                })
-              }
-              className="w-full accent-emerald-400 cursor-pointer"
-            />
-            <div className="flex items-center justify-between mt-1 font-pixel text-[5.5px] text-slate-400">
-              {[30, 60, 120, 144, 165].map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => onGraphicsChange({ maxFps: preset })}
-                  className={`px-1.5 py-0.5 border ${
-                    (graphics.maxFps ?? 165) === preset
-                      ? 'border-emerald-400 text-emerald-200 bg-[#0b261d]'
-                      : 'border-[#24324d] text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {preset}
-                </button>
-              ))}
-            </div>
-          </div>
+          </SettingTooltip>
 
-          <div>
-            <SettingRowHeader
-              title="NOS BOOST SCREEN VFX"
-              subtitle="Intensity of speed warp lines & boost screen glow"
-              accentClass="text-purple-200"
-            />
-            <div className="grid grid-cols-3 gap-1.5">
-              {(
-                [
-                  { id: 'subtle', label: 'SUBTLE' },
-                  { id: 'arcade', label: 'PLASMA' },
-                  { id: 'overdrive', label: 'OVERDRIVE' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onGraphicsChange({ boostVfx: opt.id })}
-                  className={`py-1.5 border font-pixel text-[6.5px] ${
-                    graphics.boostVfx === opt.id
-                      ? 'border-purple-400 bg-[#26143d] text-purple-100'
-                      : 'border-[#24324d] bg-[#090e1a] text-slate-300'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+          <SettingTooltip text="Controls how far down the expressway distant traffic, road signs, and Tokyo skyline towers render.">
+            <div>
+              <SettingRowHeader
+                title="HIGHWAY DRAW DISTANCE"
+                subtitle="Skyline horizon & distant traffic range"
+                accentClass="text-amber-200"
+              />
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'standard', label: 'STANDARD' },
+                    { id: 'far', label: 'FAR' },
+                    { id: 'ultra', label: 'ULTRA' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onGraphicsChange({ viewDistance: opt.id })}
+                    className={`py-1.5 border font-pixel text-[6.5px] ${
+                      graphics.viewDistance === opt.id
+                        ? 'border-amber-400 bg-[#2d200d] text-amber-200'
+                        : 'border-[#24324d] bg-[#090e1a] text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        </div>
+          </SettingTooltip>
 
-        {/* Action Buttons */}
-        <div className="grid grid-cols-2 gap-2 pt-1">
-          <button
-            type="button"
-            onClick={onResume}
-            className="pixel-btn pixel-btn-primary col-span-2 py-3 font-pixel text-[9.5px] text-white flex items-center justify-center gap-2"
-          >
-            <Play className="w-3.5 h-3.5 fill-current" />
-            RESUME RUN
-          </button>
-          <button
-            type="button"
-            onClick={onRestart}
-            className="pixel-btn py-2.5 font-pixel text-[7.5px] text-slate-200 flex items-center justify-center gap-1.5"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            RESTART
-          </button>
-          <button
-            type="button"
-            onClick={onFinishRun}
-            className="pixel-btn py-2.5 font-pixel text-[7.5px] text-amber-200 flex items-center justify-center gap-1.5"
-          >
-            <Flag className="w-3.5 h-3.5" />
-            END RUN
-          </button>
-          <button
-            type="button"
-            onClick={onReturnTitle}
-            className="pixel-btn col-span-2 py-2.5 font-pixel text-[7.5px] text-slate-300 flex items-center justify-center gap-1.5"
-          >
-            <Home className="w-3.5 h-3.5" />
-            RETURN TO HOME / LOBBY
-          </button>
+          <SettingTooltip text="Caps or unlocks your frame rate up to 165 FPS. Game physics stay real-time regardless of FPS.">
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <SettingRowHeader
+                  title="MAX FPS LIMIT"
+                  subtitle="Up to 165 FPS · real-time decoupled physics"
+                  accentClass="text-emerald-200"
+                />
+                <span
+                  className="px-2 py-0.5 border border-emerald-400/70 bg-[#0b261d] font-pixel text-[7px] text-emerald-200 shrink-0"
+                  data-testid="settings-max-fps-value"
+                >
+                  {graphics.maxFps ?? 165} FPS
+                </span>
+              </div>
+              <input
+                type="range"
+                min={30}
+                max={165}
+                step={5}
+                value={graphics.maxFps ?? 165}
+                data-testid="settings-max-fps-slider"
+                onChange={(e) =>
+                  onGraphicsChange({
+                    maxFps: Math.max(30, Math.min(165, Number(e.target.value))),
+                  })
+                }
+                className="w-full accent-emerald-400 cursor-pointer"
+              />
+              <div className="flex items-center justify-between mt-1 font-pixel text-[5.5px] text-slate-400">
+                {[30, 60, 120, 144, 165].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => onGraphicsChange({ maxFps: preset })}
+                    className={`px-1.5 py-0.5 border ${
+                      (graphics.maxFps ?? 165) === preset
+                        ? 'border-emerald-400 text-emerald-200 bg-[#0b261d]'
+                        : 'border-[#24324d] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </SettingTooltip>
+
+          <SettingTooltip text="Controls how intense the speed warp lines and boost flash effects appear when firing NOS.">
+            <div>
+              <SettingRowHeader
+                title="NOS BOOST SCREEN VFX"
+                subtitle="Speed warp lines & boost glow intensity"
+                accentClass="text-purple-200"
+              />
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'subtle', label: 'SUBTLE' },
+                    { id: 'arcade', label: 'PLASMA' },
+                    { id: 'overdrive', label: 'OVERDRIVE' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onGraphicsChange({ boostVfx: opt.id })}
+                    className={`py-1.5 border font-pixel text-[6.5px] ${
+                      graphics.boostVfx === opt.id
+                        ? 'border-purple-400 bg-[#26143d] text-purple-100'
+                        : 'border-[#24324d] bg-[#090e1a] text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </SettingTooltip>
+
+          {onToggleUnderglow && (
+            <SettingTooltip text="Turns your car's 360° neon underglow on or off anytime without losing your saved Garage neon color.">
+              <div>
+                <SettingRowHeader
+                  title="CAR NEON UNDERGLOW"
+                  subtitle="Toggle your 360° underbody neon glow on or off"
+                  accentClass="text-sky-200"
+                />
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="settings-underglow-on"
+                    onClick={() => {
+                      if (!underglowEnabled) onToggleUnderglow();
+                    }}
+                    className={`py-1.5 border font-pixel text-[6.5px] ${
+                      underglowEnabled
+                        ? 'border-sky-400 bg-[#122b49] text-sky-100'
+                        : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    UNDERGLOW ON
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="settings-underglow-off"
+                    onClick={() => {
+                      if (underglowEnabled) onToggleUnderglow();
+                    }}
+                    className={`py-1.5 border font-pixel text-[6.5px] ${
+                      !underglowEnabled
+                        ? 'border-slate-400 bg-[#1b2333] text-white'
+                        : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    UNDERGLOW OFF
+                  </button>
+                </div>
+              </div>
+            </SettingTooltip>
+          )}
         </div>
       </div>
     </div>
@@ -636,18 +487,39 @@ export const RunSummaryModal: React.FC<RunSummaryModalProps> = ({
   const modeLabel = GAME_MODES[summary.gameMode]?.label ?? 'Endless';
   const isCR =
     summary.gameMode === 'cops_robbers' || summary.gameMode === 'cops_robbers_pvp';
+  const isBusted = summary.outcome === 'busted';
 
   return (
-    <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#04070f]/84 backdrop-blur-[3px] p-4">
-      <div className="pixel-panel w-full max-w-[480px] p-5 bg-[#0a0f1c]/96 space-y-4">
+    <div
+      className="absolute inset-0 z-40 flex items-center justify-center bg-[#04070f]/86 p-4"
+      data-testid="run-summary-modal"
+    >
+      <div
+        className={`pixel-panel w-full max-w-[480px] p-5 bg-[#0a0f1c]/96 space-y-4 ${
+          isBusted ? 'border-2 border-rose-500' : ''
+        }`}
+      >
         <div className="flex items-center justify-between border-b-2 border-[#1f2c46] pb-3">
           <div>
             <div className="flex items-center gap-2">
-              <Trophy className="w-4 h-4 text-[#fde047]" />
-              <h2 className="font-pixel text-[13px] text-white">RUN COMPLETE</h2>
+              {isBusted ? (
+                <Siren className="w-5 h-5 text-rose-400 animate-pulse" />
+              ) : (
+                <Trophy className="w-4 h-4 text-[#fde047]" />
+              )}
+              <h2
+                className={`font-pixel text-[14px] ${
+                  isBusted ? 'text-rose-400' : 'text-white'
+                }`}
+                data-testid="run-summary-heading"
+              >
+                {isBusted ? 'BUSTED!' : 'RUN COMPLETE'}
+              </h2>
             </div>
-            <p className="font-retro text-[15px] text-cyan-300 mt-1">
-              {modeLabel.toUpperCase()} · RANK #{summary.rank} OF {summary.totalRacers}
+            <p className={`font-retro text-[15px] mt-1 ${isBusted ? 'text-rose-200' : 'text-cyan-300'}`}>
+              {isBusted
+                ? `ARRESTED BY ${summary.bustedByName || 'KEISHICHO PATROL'} · ${modeLabel.toUpperCase()}`
+                : `${modeLabel.toUpperCase()} · RANK #${summary.rank} OF ${summary.totalRacers}`}
             </p>
           </div>
           <div className="text-right">
@@ -687,11 +559,13 @@ export const RunSummaryModal: React.FC<RunSummaryModalProps> = ({
           </div>
           <div className="bg-[#0e1525] border border-[#24324d] p-2.5">
             <span className="block font-pixel text-[6.5px] text-slate-400">
-              {isCR ? 'PURSUIT BUSTS' : 'BEST RECORD'}
+              {isCR ? (isBusted ? 'PURSUITS EVADED' : 'PURSUIT BUSTS') : 'BEST RECORD'}
             </span>
             <span className="font-pixel text-[12px] text-purple-300">
               {isCR
-                ? summary.bustsCount ?? 0
+                ? isBusted
+                  ? summary.evasionsCount ?? 0
+                  : summary.bustsCount ?? 0
                 : Math.floor(summary.bestScore).toLocaleString()}
             </span>
           </div>
@@ -702,8 +576,9 @@ export const RunSummaryModal: React.FC<RunSummaryModalProps> = ({
             type="button"
             onClick={onPlayAgain}
             className="pixel-btn pixel-btn-primary flex-1 py-3 font-pixel text-[9px] text-white"
+            data-testid="summary-play-again"
           >
-            RACE AGAIN
+            {isBusted ? 'TRY AGAIN' : 'RACE AGAIN'}
           </button>
           <button
             type="button"

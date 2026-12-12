@@ -11,10 +11,17 @@ import {
 } from './types';
 
 export interface RoomEventMessage {
-  kind: 'bust' | 'evade' | 'crew_crash' | 'info';
+  kind: 'bust' | 'evade' | 'crew_crash' | 'pvp_round_over' | 'info';
   message: string;
+  mode?: string;
+  convertedToCop?: boolean;
+  spectateMode?: boolean;
+  remainingRobbers?: number;
   copId?: string;
+  copName?: string;
   robberId?: string;
+  robberName?: string;
+  winner?: 'cops' | 'robbers';
 }
 
 export interface MultiplayerCallbacks {
@@ -40,6 +47,11 @@ export interface MultiplayerCallbacks {
     countdownRemainingSec: number;
     headstartRemainingSec: number;
     copPlayerName: string;
+    globalPaused: boolean;
+    globalPausedBy: string;
+    heatLevel: 1 | 2 | 3 | 4 | 5;
+    heliActive: boolean;
+    heliSpotX: number;
     crewState: CrewModeState;
   }) => void;
   onRoomLaunch?: (info: {
@@ -53,6 +65,13 @@ export interface MultiplayerCallbacks {
     traffic: SyncedNpcPacket[];
     racers: RemoteRacerState[];
   }) => void;
+  onReturnedToLobby?: (info: {
+    roomCode: string;
+    hostId: string;
+    settings: RoomSettings;
+    byName: string;
+  }) => void;
+  onEmpHit?: (info: { byName: string; durationSec: number }) => void;
   onTeleported?: (info: { x: number; z: number; speedKmh: number }) => void;
   onPingUpdate?: (pingMs: number) => void;
   onRammed?: (info: { byName: string; pushVx: number; speedDrop: number }) => void;
@@ -72,8 +91,8 @@ export class MultiplayerClient {
   public clientId = '';
   public slot = 2;
   public tagColor = '#facc15';
-  public roomCode = 'SHUTO-01';
-  public roomPhase: 'lobby' | 'racing' = 'racing';
+  public roomCode = '';
+  public roomPhase: 'lobby' | 'racing' = 'lobby';
   public isHost = false;
   public playerName = 'NIGHT_RUNNER';
   public carModel: PlayerCarModel = 'r32_blue';
@@ -283,6 +302,21 @@ export class MultiplayerClient {
               traffic: trafficList,
               racers: mergedRacers,
             });
+          } else if (msg.type === 'room:returned_lobby') {
+            if (typeof msg.roomCode === 'string' && this.roomCode && msg.roomCode !== this.roomCode) return;
+            this.roomPhase = 'lobby';
+            this.isHost = msg.hostId === this.clientId;
+            this.callbacks.onReturnedToLobby?.({
+              roomCode: this.roomCode,
+              hostId: String(msg.hostId || ''),
+              settings: msg.settings as RoomSettings,
+              byName: String(msg.byName || 'HOST'),
+            });
+          } else if (msg.type === 'player:emp_hit') {
+            this.callbacks.onEmpHit?.({
+              byName: String(msg.byName || 'COP'),
+              durationSec: Number(msg.durationSec || 4.5),
+            });
           } else if (msg.type === 'player:teleported') {
             this.callbacks.onTeleported?.({
               x: Number(msg.x || 0),
@@ -299,8 +333,16 @@ export class MultiplayerClient {
             this.callbacks.onRoomEvent?.({
               kind: (msg.kind as RoomEventMessage['kind']) || 'info',
               message: String(msg.message || ''),
+              mode: typeof msg.mode === 'string' ? msg.mode : undefined,
+              convertedToCop: Boolean(msg.convertedToCop),
+              spectateMode: Boolean(msg.spectateMode),
+              remainingRobbers:
+                typeof msg.remainingRobbers === 'number' ? msg.remainingRobbers : undefined,
               copId: typeof msg.copId === 'string' ? msg.copId : undefined,
+              copName: typeof msg.copName === 'string' ? msg.copName : undefined,
               robberId: typeof msg.robberId === 'string' ? msg.robberId : undefined,
+              robberName: typeof msg.robberName === 'string' ? msg.robberName : undefined,
+              winner: msg.winner === 'cops' || msg.winner === 'robbers' ? msg.winner : undefined,
             });
           } else if (msg.type === 'player:rammed') {
             if (this.pendingMode === 'create') return;
@@ -329,11 +371,18 @@ export class MultiplayerClient {
               this.callbacks.onSettingsUpdate?.(msg.settings as RoomSettings, String(msg.hostId || ''));
             }
             if (msg.crewState || typeof msg.sessionRemainingSec === 'number') {
+              const rawHeat = Number(msg.heatLevel || 1);
+              const safeHeat = (rawHeat >= 1 && rawHeat <= 5 ? Math.round(rawHeat) : 1) as 1 | 2 | 3 | 4 | 5;
               this.callbacks.onSessionMeta?.({
                 remainingSec: Number(msg.sessionRemainingSec || 0),
                 countdownRemainingSec: Number(msg.countdownRemainingSec || 0),
                 headstartRemainingSec: Number(msg.headstartRemainingSec || 0),
                 copPlayerName: String(msg.copPlayerName || ''),
+                globalPaused: Boolean(msg.globalPaused),
+                globalPausedBy: String(msg.globalPausedBy || ''),
+                heatLevel: safeHeat,
+                heliActive: Boolean(msg.heliActive),
+                heliSpotX: Number(msg.heliSpotX || 0),
                 crewState: (msg.crewState as CrewModeState) ?? {
                   crewScore: 0,
                   crewCombo: 1.0,
@@ -454,6 +503,7 @@ export class MultiplayerClient {
     crashSpinTimer: number;
     crashHazardTimer: number;
     speedKmh: number;
+    tunnelJackknife?: boolean;
   }): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({ type: 'npc:impact', ...payload }));
@@ -488,6 +538,26 @@ export class MultiplayerClient {
     this.ws.send(JSON.stringify({ type: 'room:launch' }));
   }
 
+  public sendAdminGlobalPause(paused: boolean): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'room:global_pause', paused }));
+  }
+
+  public sendAdminReturnLobby(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'room:return_lobby' }));
+  }
+
+  public sendPlayerReturnLobby(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'player:return_lobby' }));
+  }
+
+  public sendCopAbility(ability: 'emp' | 'pit_ram'): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'cop:ability', ability }));
+  }
+
   public sendTeleportToPack(): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({ type: 'player:teleport_pack' }));
@@ -495,6 +565,8 @@ export class MultiplayerClient {
 
   public disconnect(): void {
     this.closedManually = true;
+    this.roomCode = '';
+    this.connected = false;
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

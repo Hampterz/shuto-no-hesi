@@ -54,6 +54,7 @@ export interface ScoringTickResult {
   nosGained: number;
   shouldShake: number;
   speedTrapFlash: boolean;
+  scrapeTriggered: boolean;
 }
 
 export function checkNpcCollision(
@@ -79,7 +80,7 @@ export function evaluateTrafficScoring(
   preResolvedCollisionNpc: NpcVehicle | null = null,
   flowTierUp: FlowTier | 0 = 0,
   yieldedNpcs: NpcVehicle[] = [],
-  impactKind: 'rear' | 'side' | 'scrape' | null = null
+  impactKind: 'rear' | 'side' | 'scrape' | 'bump' | null = null
 ): ScoringTickResult {
   const clampedDt = Math.min(Math.max(dt, 0), 0.05);
   const events: ScorePopupEvent[] = [];
@@ -87,6 +88,7 @@ export function evaluateTrafficScoring(
   let nosGained = 0;
   let shouldShake = 0;
   let speedTrapFlash = false;
+  let scrapeTriggered = false;
 
   const flowMult = 1 + (player.flowTier === 3 ? 0.5 : player.flowTier === 2 ? 0.3 : player.flowTier === 1 ? 0.15 : 0);
   const hazardMult = player.hazardsOn ? SCORING_CONSTANTS.HAZARD_BONUS_MULT : 1.0;
@@ -226,24 +228,35 @@ export function evaluateTrafficScoring(
 
   if (detectedHit) {
     if (impactKind === 'scrape') {
-      shouldShake = Math.max(shouldShake, 0.24);
-      scoring.lastEventId += 1;
-      events.push({
-        id: scoring.lastEventId,
-        kind: 'close_call',
-        label: 'PAINT SCRAPE!',
-        sublabel: 'COMBO SAVED',
-        points: 0,
-        worldX: (player.x + detectedHit.x) * 0.5,
-        worldZ: player.z + 2.0,
-        createdAt: elapsedSec,
-        accentColor: '#fbbf24',
-      });
+      if ((player.scrapeCooldown ?? 0) <= 0 && player.hitCooldown <= 0) {
+        player.scrapeCooldown = 1.35;
+        scrapeTriggered = true;
+        shouldShake = Math.max(shouldShake, 0.24);
+        scoring.lastEventId += 1;
+        events.push({
+          id: scoring.lastEventId,
+          kind: 'close_call',
+          label: 'PAINT SCRAPE!',
+          sublabel: 'COMBO SAVED',
+          points: 0,
+          worldX: (player.x + detectedHit.x) * 0.5,
+          worldZ: player.z + 2.0,
+          createdAt: elapsedSec,
+          accentColor: '#fbbf24',
+        });
+      }
+    } else if (impactKind === 'bump') {
+      // Tiny low-speed rear bumper tap — no combo wipe and no Paint Scrape spam!
+      if ((player.scrapeCooldown ?? 0) <= 0 && player.hitCooldown <= 0) {
+        player.scrapeCooldown = 0.75;
+        shouldShake = Math.max(shouldShake, 0.14);
+      }
     } else {
       detectedHit.nearMissAwarded = true;
       detectedHit.laneCutAwarded = true;
       if (player.hitCooldown <= 0) {
         collidedNpc = detectedHit;
+        player.scrapeCooldown = 1.1;
         scoring.collisions += 1;
         scoring.combo = 1.0;
         scoring.speedCombo = 1.0;
@@ -275,7 +288,7 @@ export function evaluateTrafficScoring(
     const dims = NPC_DIMENSIONS[npc.type];
 
     if (
-      (!detectedHit || impactKind === 'scrape') &&
+      (!detectedHit || impactKind === 'scrape' || impactKind === 'bump') &&
       !npc.nearMissAwarded &&
       player.speedKmh > SCORING_CONSTANTS.MIN_NEAR_MISS_SPEED_KMH &&
       player.hitCooldown <= 0
@@ -409,5 +422,6 @@ export function evaluateTrafficScoring(
     nosGained,
     shouldShake,
     speedTrapFlash,
+    scrapeTriggered,
   };
 }

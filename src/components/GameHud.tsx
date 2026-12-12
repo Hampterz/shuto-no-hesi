@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Car,
   Check,
+  ChevronLeft,
+  ChevronRight,
   CloudRain,
   Eye,
   Flame,
@@ -11,13 +13,13 @@ import {
   Music,
   Navigation,
   Pause,
+  Radio,
   Shield,
   Siren,
-  Sparkles,
-  Sun,
   Users,
   Volume2,
   VolumeX,
+  Zap,
 } from 'lucide-react';
 import {
   FLOW_TIER_LABELS,
@@ -42,14 +44,17 @@ interface GameHudProps {
   onCycleWeather: () => void;
   onCycleDensity: () => void;
   onToggleCamera: () => void;
-  onToggleHazards: () => void;
+  onToggleHazards?: () => void;
   onCycleCar: () => void;
   onTogglePassive: () => void;
   onToggleSiren: () => void;
-  onToggleFog: () => void;
-  onToggleInteriorNeon: () => void;
+  onToggleFog?: () => void;
+  onToggleInteriorNeon?: () => void;
   onToggleDrivetrain: () => void;
   onTeleportToPack?: () => void;
+  onTriggerEmp?: () => void;
+  onTriggerPitRam?: () => void;
+  onCycleSpectator?: (dir: -1 | 1) => void;
   onTouchInput: (key: 'left' | 'right' | 'boost' | 'brake' | 'handbrake', pressed: boolean) => void;
 }
 
@@ -79,14 +84,14 @@ export const GameHud: React.FC<GameHudProps> = ({
   onCycleWeather,
   onCycleDensity,
   onToggleCamera,
-  onToggleHazards,
   onCycleCar,
   onTogglePassive,
   onToggleSiren,
-  onToggleFog,
-  onToggleInteriorNeon,
   onToggleDrivetrain,
   onTeleportToPack,
+  onTriggerEmp,
+  onTriggerPitRam,
+  onCycleSpectator,
   onTouchInput,
 }) => {
   const [copiedInvite, setCopiedInvite] = useState(false);
@@ -97,8 +102,10 @@ export const GameHud: React.FC<GameHudProps> = ({
   const isCopsRobbers =
     hud.settings.gameMode === 'cops_robbers' || hud.settings.gameMode === 'cops_robbers_pvp';
   const isCopsRobbersPvp = hud.settings.gameMode === 'cops_robbers_pvp';
+  const isAiCopsRobbers = hud.settings.gameMode === 'cops_robbers';
   const isCrewMode = hud.settings.gameMode === 'crew_mode';
   const isTimedMode = modeMeta.durationSec > 0;
+  const isMpMatch = Boolean(hud.isMultiplayerMatch);
 
   const comboBars = Math.min(10, Math.max(1, Math.round(hud.combo)));
   const comboColor =
@@ -110,20 +117,40 @@ export const GameHud: React.FC<GameHudProps> = ({
           ? '#fde047'
           : '#38bdf8';
 
+  const empCd = Math.ceil(hud.empCooldown ?? 0);
+  const pitCd = Math.ceil(hud.pitRamCooldown ?? 0);
+  const heatLevel = Math.max(1, Math.min(5, hud.copsRobbers.heatLevel ?? 1));
+
   return (
     <div className="absolute inset-0 z-20 pointer-events-none select-none flex flex-col justify-between p-2.5 sm:p-4">
+      {/* Global Pause Overlay Banner (visible to all multiplayer players when Host freezes the world) */}
+      {hud.globalPaused && (
+        <div
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-30 pixel-panel px-5 py-2.5 border-2 border-rose-500 bg-[#240a14]/94 text-center"
+          data-testid="global-paused-banner"
+        >
+          <div className="font-pixel text-[10px] text-rose-300 tracking-widest">
+            GAME FROZEN BY {hud.globalPausedBy || 'PARTY LEADER'}
+          </div>
+          <div className="font-retro text-[13.5px] text-slate-200 leading-none mt-1">
+            WAITING FOR HOST TO UNFREEZE OR RETURN TO LOBBY...
+          </div>
+        </div>
+      )}
+
       {/* TOP BAR: Leaderboard (Left) | Mode/Combo/Alerts (Center) | Controls & Telemetry (Right) */}
       <div className="flex items-start justify-between gap-2">
-        {/* TOP-LEFT: Multiplayer Leaderboard (Hidden in minimal Cruise Mode) */}
+        {/* TOP-LEFT: Leaderboard + Mode Status Cards */}
         {!isCruiseMode ? (
           <div className="flex flex-col gap-1.5">
             <div
-              className="pixel-panel px-2.5 py-2 w-[216px] sm:w-[258px] pointer-events-auto"
+              className="pixel-panel px-2.5 py-2 w-[212px] sm:w-[252px] pointer-events-auto"
               data-testid="hud-leaderboard"
             >
               <div className="flex items-center justify-between gap-1.5 border-b border-[#25324d] pb-1 mb-1.5">
                 <span className="font-pixel text-[7px] text-[#38bdf8] tracking-wider truncate">
-                  {hud.roomCode} · {modeMeta.shortLabel}
+                  {hud.roomCode ? `${hud.roomCode} · ` : ''}
+                  {modeMeta.shortLabel}
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
                   {hud.wsConnected && (hud.pingMs ?? 0) > 0 && (
@@ -140,19 +167,21 @@ export const GameHud: React.FC<GameHudProps> = ({
                       {hud.pingMs}MS
                     </span>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(buildRoomInviteUrl(hud.roomCode, hud.publicOrigin)).catch(() => {});
-                      setCopiedInvite(true);
-                      window.setTimeout(() => setCopiedInvite(false), 1600);
-                    }}
-                    className="px-1.5 py-0.5 border border-[#2d4066] hover:border-emerald-400 bg-[#0b1528] font-pixel text-[5.5px] text-emerald-300 flex items-center gap-1"
-                    title="Copy Invite Link"
-                  >
-                    {copiedInvite ? <Check className="w-2.5 h-2.5" /> : <Link2 className="w-2.5 h-2.5" />}
-                    {copiedInvite ? 'COPIED' : 'INVITE'}
-                  </button>
+                  {hud.roomCode && !isMpMatch && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(buildRoomInviteUrl(hud.roomCode, hud.publicOrigin)).catch(() => {});
+                        setCopiedInvite(true);
+                        window.setTimeout(() => setCopiedInvite(false), 1600);
+                      }}
+                      className="px-1.5 py-0.5 border border-[#2d4066] hover:border-emerald-400 bg-[#0b1528] font-pixel text-[5.5px] text-emerald-300 flex items-center gap-1"
+                      title="Copy Invite Link"
+                    >
+                      {copiedInvite ? <Check className="w-2.5 h-2.5" /> : <Link2 className="w-2.5 h-2.5" />}
+                      {copiedInvite ? 'COPIED' : 'INVITE'}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -202,12 +231,12 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
             </div>
 
-            {/* JOIN PACK CATCH-UP BUTTON (when separated >180m from friends) */}
+            {/* JOIN PACK CATCH-UP BUTTON */}
             {onTeleportToPack && (hud.humanCount ?? 1) > 1 && (hud.packGapMeters ?? 0) > 180 && (
               <button
                 type="button"
                 onClick={onTeleportToPack}
-                className="pixel-btn px-2.5 py-1.5 w-[216px] sm:w-[258px] border-cyan-400 bg-[#0b2438]/95 hover:bg-[#123654] font-pixel text-[6.5px] text-cyan-200 flex items-center justify-between gap-2 pointer-events-auto"
+                className="pixel-btn px-2.5 py-1.5 w-[212px] sm:w-[252px] border-cyan-400 bg-[#0b2438]/95 hover:bg-[#123654] font-pixel text-[6.5px] text-cyan-200 flex items-center justify-between gap-2 pointer-events-auto"
                 data-testid="teleport-pack-btn"
               >
                 <span className="flex items-center gap-1.5">
@@ -223,7 +252,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             {/* CREW MODE SHARED SCORE CARD */}
             {isCrewMode && (
               <div
-                className="pixel-panel px-2.5 py-1.5 w-[216px] sm:w-[258px] border-purple-400/70 bg-[#170e29]/92"
+                className="pixel-panel px-2.5 py-1.5 w-[212px] sm:w-[252px] border-purple-400/70 bg-[#170e29]/92"
                 data-testid="crew-mode-hud"
               >
                 <div className="flex items-center justify-between">
@@ -246,13 +275,15 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
             )}
 
-            {/* COPS & ROBBERS PURSUIT STATUS CARD */}
+            {/* COPS & ROBBERS PURSUIT STATUS, WANTED HEAT STARS & ROBBER HP */}
             {isCopsRobbers && (
               <div
-                className={`pixel-panel px-2.5 py-1.5 w-[216px] sm:w-[258px] ${
+                className={`pixel-panel px-2.5 py-2 w-[212px] sm:w-[252px] ${
                   hud.role === 'cop'
                     ? 'border-[#38bdf8] bg-[#0b1c36]/92'
-                    : 'border-[#f97316] bg-[#29130a]/92'
+                    : hud.copsRobbers.isBeingBusted
+                      ? 'border-rose-500 bg-[#2d0c14]/94'
+                      : 'border-[#f97316] bg-[#29130a]/92'
                 }`}
                 data-testid="cops-robbers-hud"
               >
@@ -271,27 +302,107 @@ export const GameHud: React.FC<GameHudProps> = ({
                       : `EVADED: ${hud.copsRobbers.evasions}`}
                   </span>
                 </div>
+
+                {/* Escalating Wanted Heat Stars (AI Cops & Robbers) */}
+                {isAiCopsRobbers && (
+                  <div className="flex items-center justify-between mt-1 pt-1 border-t border-white/10">
+                    <span className="font-pixel text-[6px] text-amber-300 tracking-wider">
+                      {hud.settings.aiCopHeatMode === 'static' ? 'STATIC PATROL' : 'WANTED HEAT'}
+                    </span>
+                    <div className="flex items-center gap-1" data-testid="wanted-heat-stars">
+                      {Array.from({ length: 5 }).map((_, idx) => (
+                        <span
+                          key={idx}
+                          className={`font-pixel text-[8px] ${
+                            idx < heatLevel
+                              ? heatLevel >= 4
+                                ? 'text-rose-400 animate-pulse'
+                                : 'text-[#fde047]'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          ★
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {hud.copsRobbers.heliActive && (
+                  <div
+                    className="mt-1 px-1.5 py-0.5 bg-rose-950/90 border border-rose-400 font-pixel text-[5.5px] text-rose-200 flex items-center justify-between animate-pulse"
+                    data-testid="heli-spotlight-badge"
+                  >
+                    <span>CHOPPER SPOTLIGHT</span>
+                    <span>DODGE BEAM!</span>
+                  </div>
+                )}
+
                 {isCopsRobbersPvp && hud.copsRobbers.copPlayerName && (
                   <div className="font-retro text-[12px] text-sky-200 leading-none mt-1">
                     PLAYER COP: <strong>{hud.copsRobbers.copPlayerName}</strong>
                   </div>
                 )}
-                {hud.copsRobbers.bustProgress > 1 && (
-                  <div className="mt-1">
+
+                {hud.role !== 'cop' ? (
+                  <div className="mt-1.5">
+                    {(() => {
+                      const hp = Math.max(0, Math.min(100, Math.round(hud.copsRobbers.robberHp ?? 100)));
+                      const dist = hud.copsRobbers.closestCopDist ?? 999;
+                      const barColor =
+                        hp > 60 ? 'bg-emerald-400' : hp > 30 ? 'bg-amber-400' : 'bg-rose-500';
+                      const statusLabel = hud.copsRobbers.isSpectating
+                        ? 'SPECTATING'
+                        : dist < 16
+                          ? `BOXED IN! ${dist}M`
+                          : dist < 48
+                            ? `PURSUED · ${dist}M`
+                            : dist < 240
+                              ? `COP ${dist}M`
+                              : 'CLEAR';
+                      return (
+                        <>
+                          <div className="flex justify-between font-pixel text-[6px] mb-0.5">
+                            <span className={dist < 16 ? 'text-rose-300 animate-pulse' : 'text-amber-200'}>
+                              ESCAPE HP · {statusLabel}
+                            </span>
+                            <span className="text-white tabular-nums">{hp}%</span>
+                          </div>
+                          <div
+                            className="w-full h-2.5 bg-[#060912] border border-white/25"
+                            data-testid="robber-hp-bar"
+                          >
+                            <div
+                              className={`h-full ${barColor} transition-all duration-75`}
+                              style={{ width: `${hp}%` }}
+                            />
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </div>
+                ) : (
+                  <div className="mt-1.5">
                     <div className="flex justify-between font-pixel text-[6px] mb-0.5">
-                      <span className="text-rose-300">
-                        {hud.copsRobbers.isBeingBusted ? 'BUST WARNING!' : 'LOCKING TARGET'}
+                      <span className="text-sky-200">
+                        {hud.copsRobbers.targetName
+                          ? `LOCK: ${hud.copsRobbers.targetName}`
+                          : 'PURSUIT READY'}
                       </span>
-                      <span className="text-white">
-                        {Math.round(hud.copsRobbers.bustProgress)}%
+                      <span className="text-white tabular-nums">
+                        {hud.copsRobbers.closestCopDist < 240
+                          ? `${hud.copsRobbers.closestCopDist}M`
+                          : 'SCANNING'}
                       </span>
                     </div>
-                    <div className="w-full h-2 bg-[#060912] border border-white/20">
-                      <div
-                        className="h-full bg-gradient-to-r from-sky-400 to-rose-500 transition-all duration-75"
-                        style={{ width: `${Math.min(100, hud.copsRobbers.bustProgress)}%` }}
-                      />
-                    </div>
+                    {hud.copsRobbers.bustProgress > 1 && (
+                      <div className="w-full h-2 bg-[#060912] border border-white/20">
+                        <div
+                          className="h-full bg-gradient-to-r from-sky-400 to-rose-500 transition-all duration-75"
+                          style={{ width: `${Math.min(100, hud.copsRobbers.bustProgress)}%` }}
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -305,9 +416,42 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         )}
 
-        {/* TOP-CENTER: Timed Mode Clock + Dual-Color Yellow/Purple Combos + Proximity + Banners */}
+        {/* TOP-CENTER: Timed Mode Clock + Combos + Alerts + Spectator Bar */}
         <div className="hidden md:flex flex-col items-center gap-1.5 pt-0.5">
-          {/* Timed Countdown Clock + Active Map/Feature Pill */}
+          {/* Spectator Switcher Bar when busted out in Multiplayer */}
+          {hud.copsRobbers.isSpectating && (
+            <div
+              className="pixel-panel px-3 py-1.5 border-2 border-cyan-400 bg-[#081529]/94 flex items-center gap-2.5 pointer-events-auto"
+              data-testid="spectator-control-bar"
+            >
+              <button
+                type="button"
+                onClick={() => onCycleSpectator?.(-1)}
+                className="px-1.5 py-0.5 border border-cyan-400/70 bg-[#0f2544] font-pixel text-[6.5px] text-cyan-200 flex items-center gap-0.5"
+              >
+                <ChevronLeft className="w-3 h-3" />
+                [A]
+              </button>
+              <div className="text-center">
+                <div className="font-pixel text-[6px] text-amber-300 tracking-widest">
+                  BUSTED · SPECTATOR CAM
+                </div>
+                <div className="font-pixel text-[8.5px] text-white">
+                  {hud.copsRobbers.spectateTargetName || 'FOLLOWING SURVIVOR'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onCycleSpectator?.(1)}
+                className="px-1.5 py-0.5 border border-cyan-400/70 bg-[#0f2544] font-pixel text-[6.5px] text-cyan-200 flex items-center gap-0.5"
+              >
+                [D]
+                <ChevronRight className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          {/* Timed Countdown Clock + Active Road Feature */}
           <div className="flex items-center gap-2">
             {isTimedMode && (
               <div
@@ -343,7 +487,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {/* Cops & Robbers PvP 10s Headstart Countdown Banner */}
+          {/* Cops & Robbers PvP Headstart Countdown Banner */}
           {isCopsRobbersPvp && hud.copsRobbers.headstartRemainingSec > 0 && (
             <div
               className={`pixel-panel px-4 py-2 border-2 text-center ${
@@ -360,8 +504,10 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
               <div className="font-retro text-[13px] text-cyan-200 leading-none mt-1">
                 {hud.role === 'cop'
-                  ? 'HOLDING AT START LINE · +11 MPH PURSUIT EDGE UNLOCKS ON LAUNCH!'
-                  : 'FLOOR IT! PLAYER COP LAUNCHES WHEN THE TIMER HITS ZERO!'}
+                  ? 'EMP [E] & PIT RAM [R] READY ON LAUNCH!'
+                  : hud.settings.pvpCaughtMode === 'spectate'
+                    ? 'FLOOR IT! CAUGHT ROBBERS ENTER SPECTATOR CAM!'
+                    : 'FLOOR IT! CAUGHT ROBBERS SWITCH TO COP!'}
               </div>
             </div>
           )}
@@ -374,11 +520,10 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {/* Dual-Color No Hesi Combo Meters (Yellow Close-Call + Purple Speed + Cyan Proximity) */}
+          {/* Dual-Color No Hesi Combo Meters */}
           {!isCruiseMode &&
             (hud.combo > 1.0 || hud.speedCombo > 1.05 || hud.proximityMult > 1.0) && (
               <div className="flex items-center gap-2">
-                {/* Yellow Close Call Combo */}
                 {hud.combo > 1.0 && (
                   <div className="flex flex-col items-center bg-[#090d19]/88 border-2 border-[#2b3c5e] px-3 py-1">
                     <div className="flex items-end gap-0.5 mb-0.5 h-3">
@@ -411,7 +556,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </div>
                 )}
 
-                {/* Purple High-Speed Combo */}
                 {hud.speedCombo > 1.05 && (
                   <div className="bg-[#1b0e2e]/90 border-2 border-purple-400 px-2.5 py-1 text-center">
                     <div className="font-pixel text-[6.5px] text-purple-300">SPEED CHAIN</div>
@@ -421,7 +565,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </div>
                 )}
 
-                {/* Automatic Proximity Multiplier */}
                 {hud.proximityMult > 1.0 && (
                   <div className="bg-[#0b2236]/90 border-2 border-[#38bdf8] px-2.5 py-1 text-center">
                     <div className="font-pixel text-[6.5px] text-cyan-300">
@@ -458,78 +601,84 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
         </div>
 
-        {/* TOP-RIGHT: Quick Action Bar + Score + Zone */}
+        {/* TOP-RIGHT: Quick Action Bar (In Multiplayer, ONLY the Pause button!) + Score + Zone */}
         <div className="flex flex-col items-end gap-1.5 pointer-events-auto">
-          <div className="flex items-center gap-1 flex-wrap justify-end">
-            <button
-              type="button"
-              onClick={onToggleCamera}
-              className={`pixel-btn px-2 py-1.5 font-pixel text-[6.5px] flex items-center gap-1 ${
-                hud.cameraMode === 'cockpit'
-                  ? 'border-emerald-400 text-emerald-300 bg-[#0d281f]'
-                  : 'text-slate-200'
-              }`}
-              title="Toggle First-Person Cockpit [C]"
-            >
-              <Eye className="w-3 h-3" />
-              <span className="hidden sm:inline">
-                {hud.cameraMode === 'cockpit' ? 'COCKPIT [C]' : 'CHASE [C]'}
-              </span>
-            </button>
+          <div className="flex items-center gap-1 flex-wrap justify-end" data-testid="hud-top-right-controls">
+            {!isMpMatch && (
+              <>
+                <button
+                  type="button"
+                  onClick={onToggleCamera}
+                  className={`pixel-btn px-2 py-1.5 font-pixel text-[6.5px] flex items-center gap-1 ${
+                    hud.cameraMode === 'cockpit'
+                      ? 'border-emerald-400 text-emerald-300 bg-[#0d281f]'
+                      : 'text-slate-200'
+                  }`}
+                  title="Toggle First-Person Cockpit [C]"
+                >
+                  <Eye className="w-3 h-3" />
+                  <span className="hidden sm:inline">
+                    {hud.cameraMode === 'cockpit' ? 'COCKPIT [C]' : 'CHASE [C]'}
+                  </span>
+                </button>
 
-            {hud.isHost && (
-              <button
-                type="button"
-                onClick={onCycleWeather}
-                className="pixel-btn px-2 py-1.5 font-pixel text-[6.5px] text-cyan-200 hidden sm:flex items-center gap-1"
-                title="Cycle Weather [V] (Host Only)"
-              >
-                <CloudRain className="w-3 h-3" />
-                {weatherMeta.shortLabel}
-              </button>
+                {hud.isHost && (
+                  <button
+                    type="button"
+                    onClick={onCycleWeather}
+                    className="pixel-btn px-2 py-1.5 font-pixel text-[6.5px] text-cyan-200 hidden sm:flex items-center gap-1"
+                    title="Cycle Weather [V]"
+                  >
+                    <CloudRain className="w-3 h-3" />
+                    {weatherMeta.shortLabel}
+                  </button>
+                )}
+
+                {hud.isHost && (
+                  <button
+                    type="button"
+                    onClick={onCycleDensity}
+                    className="pixel-btn px-2 py-1.5 font-pixel text-[6.5px] text-amber-200 hidden md:flex items-center gap-1"
+                    title="Cycle Traffic Density [T]"
+                  >
+                    {DENSITY_LABELS[hud.density]}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onToggleMusic}
+                  className={`pixel-btn px-2 py-1.5 ${
+                    musicMuted ? 'text-slate-500' : 'text-purple-300'
+                  }`}
+                  title="Toggle Synthwave Music [N]"
+                  aria-label="Toggle Music"
+                >
+                  <Music className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  className="pixel-btn px-2 py-1.5 text-slate-200"
+                  title="Mute All Audio [M]"
+                  aria-label="Toggle Mute"
+                >
+                  {muted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5" />}
+                </button>
+              </>
             )}
-
-            {hud.isHost && (
-              <button
-                type="button"
-                onClick={onCycleDensity}
-                className="pixel-btn px-2 py-1.5 font-pixel text-[6.5px] text-amber-200 hidden md:flex items-center gap-1"
-                title="Cycle Traffic Density [T] (Host Only)"
-              >
-                {DENSITY_LABELS[hud.density]}
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={onToggleMusic}
-              className={`pixel-btn px-2 py-1.5 ${
-                musicMuted ? 'text-slate-500' : 'text-purple-300'
-              }`}
-              title="Toggle Synthwave Music [N]"
-              aria-label="Toggle Music"
-            >
-              <Music className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleMute}
-              className="pixel-btn px-2 py-1.5 text-slate-200"
-              title="Mute All Audio [M]"
-              aria-label="Toggle Mute"
-            >
-              {muted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5" />}
-            </button>
 
             <button
               type="button"
               onClick={onTogglePause}
-              className="pixel-btn px-2 py-1.5 text-slate-200"
-              title="Pause / Room Settings [P]"
+              className="pixel-btn px-2.5 py-1.5 text-slate-200 flex items-center gap-1"
+              title="Pause / Menu [P]"
               aria-label="Pause"
+              data-testid="hud-pause-btn"
             >
               <Pause className="w-3.5 h-3.5" />
+              {isMpMatch && <span className="font-pixel text-[6.5px]">MENU [P]</span>}
             </button>
           </div>
 
@@ -554,9 +703,9 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* BOTTOM BAR: Minimap + Extra Options (Left) | Tachometer & NOS (Right) */}
+      {/* BOTTOM BAR: Transparent Minimap + Compact Controls/Powerups (Left) | Tachometer & NOS (Right) */}
       <div className="flex items-end justify-between gap-2">
-        {/* BOTTOM-LEFT: Radar Minimap + Compact Extra Options Bar (leaves center exhaust/flames 100% clear!) */}
+        {/* BOTTOM-LEFT: Transparent Radar + Compact Active Controls & Cop Powerups */}
         <div className="flex items-end gap-2">
           {hud.cameraMode !== 'cockpit' && <MinimapCanvas dataRef={minimapRef} />}
 
@@ -582,36 +731,44 @@ export const GameHud: React.FC<GameHudProps> = ({
             </button>
           </div>
 
-          {/* Compact No Hesi Extra Options Bar tucked cleanly beside the radar */}
-          <div className="hidden lg:flex items-center gap-1 pointer-events-auto bg-[#070b15]/84 border border-[#22304c] px-1.5 py-1">
+          {/* Compact Active Controls & Powerups Bar (Zero HAZ/LED bloat; MP-restricted G/X hidden!) */}
+          <div
+            className="hidden md:flex items-center gap-1 flex-wrap max-w-[520px] pointer-events-auto bg-[#070b15]/72 border border-[#22304c]/80 px-1.5 py-1"
+            data-testid="hud-controls-bar"
+          >
+            {/* [F] High-Beam Flash (NPC Yield) */}
+            <span
+              className={`px-1.5 py-1 font-pixel text-[5.5px] border flex items-center gap-1 ${
+                hud.highBeamsOn
+                  ? 'border-sky-300 bg-sky-950/90 text-white'
+                  : 'border-[#24324d] text-sky-200'
+              }`}
+              title="Hold [F] to flash high-beams and make traffic yield"
+            >
+              <Zap className="w-2.5 h-2.5 text-sky-300" />
+              [F] BEAMS
+            </span>
+
+            {/* [C] Camera Toggle */}
             <button
               type="button"
-              onClick={onToggleHazards}
-              className={`px-1.5 py-1 font-pixel text-[6px] border ${
-                hud.hazardsOn
-                  ? 'border-amber-400 bg-amber-950/80 text-amber-300'
-                  : 'border-[#24324d] text-slate-400 hover:text-white'
+              onClick={onToggleCamera}
+              className={`px-1.5 py-1 font-pixel text-[5.5px] border flex items-center gap-1 ${
+                hud.cameraMode === 'cockpit'
+                  ? 'border-emerald-400 bg-emerald-950/80 text-emerald-200'
+                  : 'border-[#24324d] text-slate-300 hover:text-white'
               }`}
             >
-              [H] HAZ
+              <Eye className="w-2.5 h-2.5" />
+              [C] {hud.cameraMode === 'cockpit' ? '1ST' : 'CAM'}
             </button>
 
-            {hud.settings.allowCarSwitch && (
-              <button
-                type="button"
-                onClick={onCycleCar}
-                className="px-1.5 py-1 font-pixel text-[6px] border border-[#24324d] text-cyan-200 hover:border-cyan-400 flex items-center gap-1"
-              >
-                <Car className="w-2.5 h-2.5" />
-                [G] CAR
-              </button>
-            )}
-
-            {hud.settings.passiveModeAllowed && (
+            {/* [B] Passive Ghost — SOLO ONLY (Disabled & hidden in Multiplayer!) */}
+            {!isMpMatch && hud.settings.passiveModeAllowed && (
               <button
                 type="button"
                 onClick={onTogglePassive}
-                className={`px-1.5 py-1 font-pixel text-[6px] border flex items-center gap-1 ${
+                className={`px-1.5 py-1 font-pixel text-[5.5px] border flex items-center gap-1 ${
                   hud.passiveMode
                     ? 'border-emerald-400 bg-emerald-950/80 text-emerald-300'
                     : 'border-[#24324d] text-slate-400 hover:text-white'
@@ -622,58 +779,81 @@ export const GameHud: React.FC<GameHudProps> = ({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={onToggleFog}
-              className={`px-1.5 py-1 font-pixel text-[6px] border flex items-center gap-1 ${
-                hud.fogLightsOn
-                  ? 'border-amber-300/70 text-amber-200'
-                  : 'border-[#24324d] text-slate-500'
-              }`}
-            >
-              <Sun className="w-2.5 h-2.5" />
-              [L] FOG
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleInteriorNeon}
-              className={`px-1.5 py-1 font-pixel text-[6px] border flex items-center gap-1 ${
-                hud.interiorNeonOn
-                  ? 'border-cyan-400/70 text-cyan-200'
-                  : 'border-[#24324d] text-slate-500'
-              }`}
-            >
-              <Sparkles className="w-2.5 h-2.5" />
-              [I] LED
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleDrivetrain}
-              className="px-1.5 py-1 font-pixel text-[6px] border border-purple-500/60 text-purple-200"
-            >
-              [X] {hud.drivetrain}
-            </button>
-
-            {hud.role === 'cop' && (
+            {/* [G] Car Switch & [X] Drivetrain — SOLO ONLY (Disabled & hidden in Multiplayer!) */}
+            {!isMpMatch && hud.settings.allowCarSwitch && (
               <button
                 type="button"
-                onClick={onToggleSiren}
-                className={`px-1.5 py-1 font-pixel text-[6px] border flex items-center gap-1 ${
-                  hud.sirenOn
-                    ? 'border-rose-400 bg-sky-950 text-sky-200 animate-pulse'
-                    : 'border-[#24324d] text-slate-300'
-                }`}
+                onClick={onCycleCar}
+                className="px-1.5 py-1 font-pixel text-[5.5px] border border-[#24324d] text-cyan-200 hover:border-cyan-400 flex items-center gap-1"
               >
-                <Siren className="w-2.5 h-2.5 text-rose-400" />
-                [K] SIREN
+                <Car className="w-2.5 h-2.5" />
+                [G] CAR
               </button>
+            )}
+
+            {!isMpMatch && (
+              <button
+                type="button"
+                onClick={onToggleDrivetrain}
+                className="px-1.5 py-1 font-pixel text-[5.5px] border border-purple-500/60 text-purple-200"
+              >
+                [X] {hud.drivetrain}
+              </button>
+            )}
+
+            {/* COP POWERUPS: [K] Siren, [E] Siren EMP, [R] Pit Ram Burst */}
+            {hud.role === 'cop' && (
+              <>
+                <button
+                  type="button"
+                  onClick={onToggleSiren}
+                  className={`px-1.5 py-1 font-pixel text-[5.5px] border flex items-center gap-1 ${
+                    hud.sirenOn
+                      ? 'border-rose-400 bg-sky-950 text-sky-200 animate-pulse'
+                      : 'border-[#24324d] text-slate-300'
+                  }`}
+                >
+                  <Siren className="w-2.5 h-2.5 text-rose-400" />
+                  [K] SIREN
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onTriggerEmp?.()}
+                  disabled={empCd > 0}
+                  data-testid="cop-emp-btn"
+                  className={`px-1.5 py-1 font-pixel text-[5.5px] border flex items-center gap-1 ${
+                    empCd > 0
+                      ? 'border-slate-700 bg-[#0a101e] text-slate-500'
+                      : 'border-cyan-400 bg-[#0b2740] text-cyan-200 hover:bg-[#123c61]'
+                  }`}
+                >
+                  <Radio className="w-2.5 h-2.5 text-cyan-300" />
+                  [E] EMP {empCd > 0 ? `${empCd}S` : 'RDY'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onTriggerPitRam?.()}
+                  disabled={pitCd > 0 && !hud.pitRamActive}
+                  data-testid="cop-pitram-btn"
+                  className={`px-1.5 py-1 font-pixel text-[5.5px] border flex items-center gap-1 ${
+                    hud.pitRamActive
+                      ? 'border-amber-300 bg-amber-900/90 text-white animate-pulse'
+                      : pitCd > 0
+                        ? 'border-slate-700 bg-[#0a101e] text-slate-500'
+                        : 'border-rose-400 bg-[#36101a] text-rose-200 hover:bg-[#4c1624]'
+                  }`}
+                >
+                  <Flame className="w-2.5 h-2.5 text-amber-300" />
+                  [R] RAM {hud.pitRamActive ? 'ON!' : pitCd > 0 ? `${pitCd}S` : 'RDY'}
+                </button>
+              </>
             )}
           </div>
         </div>
 
-        {/* BOTTOM-RIGHT: NOS Gauge + Retro Tachometer */}
+        {/* BOTTOM-RIGHT: Telemetry Status Pills + Retro Tachometer & NOS */}
         <div className="flex items-end gap-2.5">
           {/* Mobile Boost / Brake */}
           <div className="flex sm:hidden flex-col gap-1.5 pointer-events-auto">
@@ -707,8 +887,24 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
 
           <div className="flex flex-col items-end gap-1.5">
-            {/* Passive Ghost / Handbrake Grip Loss / Tire Slip / Highbeam / Drafting mini-indicators */}
+            {/* Compact Dynamic Telemetry Badges */}
             <div className="flex items-center gap-1 flex-wrap justify-end">
+              {(hud.empDisabledTimer ?? 0) > 0.05 && (
+                <span
+                  className="px-1.5 py-0.5 bg-sky-950/95 border border-sky-400 font-pixel text-[6px] text-sky-200 animate-pulse"
+                  data-testid="emp-jammed-badge"
+                >
+                  EMP JAMMED {(hud.empDisabledTimer ?? 0).toFixed(1)}S
+                </span>
+              )}
+              {hud.nosOverheated && (
+                <span
+                  className="px-1.5 py-0.5 bg-rose-950/95 border border-rose-400 font-pixel text-[6px] text-rose-200 animate-pulse"
+                  data-testid="nos-overheat-badge"
+                >
+                  OVERHEAT · NOS LOCKED
+                </span>
+              )}
               {hud.rearGripLoss > 0.48 ? (
                 <span
                   className="px-1.5 py-0.5 bg-rose-950/95 border border-rose-400 font-pixel text-[6px] text-rose-200 animate-pulse"
@@ -747,8 +943,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </span>
               )}
               {hud.isDrafting && (
-                <span className="px-1.5 py-0.5 bg-sky-950/90 border border-sky-400 font-pixel text-[6px] text-sky-200">
-                  SLIPSTREAM
+                <span
+                  className="px-1.5 py-0.5 bg-sky-950/90 border border-sky-400 font-pixel text-[6px] text-sky-200"
+                  data-testid="slipstream-badge"
+                >
+                  SLIPSTREAM +{Math.round((hud.slipstreamCharge ?? 0.5) * 100)}% NOS
                 </span>
               )}
               {hud.highBeamsOn && (
@@ -767,8 +966,10 @@ export const GameHud: React.FC<GameHudProps> = ({
                 maxNos={hud.maxNos}
                 flowTier={hud.flowTier}
                 isBoosting={hud.isBoosting}
-                hazardsOn={hud.hazardsOn}
-                onToggleHazards={onToggleHazards}
+                engineTemp={hud.engineTemp}
+                nosOverheated={hud.nosOverheated}
+                turboBoostPsi={hud.turboBoostPsi}
+                empDisabledTimer={hud.empDisabledTimer}
               />
             </div>
           </div>
