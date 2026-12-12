@@ -46,7 +46,7 @@ export const GLB_MODEL_SPECS: Record<GlbModelKey, GlbModelSpec> = {
     label: 'RX-7 FD3S',
     family: 'rx7',
     rotationY: -Math.PI / 2,
-    targetLength: 4.46,
+    targetLength: 4.56,
     hasBuiltInInterior: false,
     isCopCruiser: false,
     preserveLiveryTexture: false,
@@ -57,7 +57,7 @@ export const GLB_MODEL_SPECS: Record<GlbModelKey, GlbModelSpec> = {
     label: 'AE86 TRUENO',
     family: 'ae86',
     rotationY: 0,
-    targetLength: 4.38,
+    targetLength: 4.52,
     hasBuiltInInterior: false,
     isCopCruiser: false,
     preserveLiveryTexture: true,
@@ -68,7 +68,7 @@ export const GLB_MODEL_SPECS: Record<GlbModelKey, GlbModelSpec> = {
     label: 'GROTTI CHEETAH',
     family: 'cheetah',
     rotationY: Math.PI,
-    targetLength: 4.56,
+    targetLength: 4.58,
     hasBuiltInInterior: true,
     isCopCruiser: false,
     preserveLiveryTexture: false,
@@ -79,7 +79,7 @@ export const GLB_MODEL_SPECS: Record<GlbModelKey, GlbModelSpec> = {
     label: 'GALLO 99 GT',
     family: 'ucb',
     rotationY: Math.PI / 2,
-    targetLength: 4.54,
+    targetLength: 4.58,
     hasBuiltInInterior: false,
     isCopCruiser: false,
     preserveLiveryTexture: false,
@@ -90,7 +90,7 @@ export const GLB_MODEL_SPECS: Record<GlbModelKey, GlbModelSpec> = {
     label: 'KIRI 94 RACE',
     family: 'ucb',
     rotationY: Math.PI / 2,
-    targetLength: 4.48,
+    targetLength: 4.56,
     hasBuiltInInterior: false,
     isCopCruiser: false,
     preserveLiveryTexture: false,
@@ -101,7 +101,7 @@ export const GLB_MODEL_SPECS: Record<GlbModelKey, GlbModelSpec> = {
     label: 'RETRO WANGAN',
     family: 'lowpoly',
     rotationY: Math.PI,
-    targetLength: 4.50,
+    targetLength: 4.56,
     hasBuiltInInterior: false,
     isCopCruiser: false,
     preserveLiveryTexture: true,
@@ -112,7 +112,7 @@ export const GLB_MODEL_SPECS: Record<GlbModelKey, GlbModelSpec> = {
     label: 'NFR 90 TURBO',
     family: 'ucb',
     rotationY: Math.PI / 2,
-    targetLength: 4.52,
+    targetLength: 4.58,
     hasBuiltInInterior: false,
     isCopCruiser: false,
     preserveLiveryTexture: false,
@@ -1018,7 +1018,14 @@ async function loadGlbTemplate(key: GlbModelKey): Promise<CachedGlbTemplate> {
     }
   });
 
-  const scale = spec.targetLength / Math.max(0.5, rawSize.z);
+  // Uniformly scale every GLB car so its overall road footprint matches the
+  // procedural reference cars (~1.94m wide x ~4.56m long) without warping X/Y/Z proportions.
+  const REF_WIDTH = 1.94;
+  const lengthScale = spec.targetLength / Math.max(0.5, rawSize.z);
+  const footprintScale = Math.sqrt(
+    (REF_WIDTH * spec.targetLength) / Math.max(0.25, rawSize.x * rawSize.z)
+  );
+  const scale = Math.max(lengthScale * 0.92, Math.min(lengthScale * 1.18, footprintScale));
   raw.scale.setScalar(scale);
   raw.position.set(-bodyCenterX * scale, 0, -rawCenter.z * scale);
   normRoot.updateMatrixWorld(true);
