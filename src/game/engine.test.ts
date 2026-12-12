@@ -1,0 +1,1415 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { resolveGlbKeyForCar, validateGlbBuffer } from './glbCarLoader';
+import {
+  applyCollisionImpact,
+  computeFlowTier,
+  createInitialPlayerState,
+  getNpcMass,
+  getRotatedNpcExtents,
+  resolveBotVsNpcCollisions,
+  resolveRivalRamming,
+  resolveRivalTrafficAvoidance,
+  resolveSolidCollisions,
+  stepPlayerPhysics,
+  updateProximityMultiplier,
+} from './physics';
+import { getRoadBoundsAtZ, getSafeLaneRangeAtZ } from './roadLayout';
+import { SCORING_CONSTANTS, createInitialScoringState, evaluateTrafficScoring } from './scoring';
+import { computeCarPerformance, createDefaultTuning } from './tuning';
+import {
+  countOccupiedLanesNearZ,
+  createTrafficState,
+  isHeavyVehicle,
+  reconcileSyncedTraffic,
+  seedInitialTraffic,
+  spawnNpcAt,
+  stepNpcChainCollisions,
+  stepTrafficAI,
+} from './trafficAI';
+import {
+  HIGHWAY_CONFIG,
+  MAP_ORDER,
+  NPC_DIMENSIONS,
+  NpcVehicleType,
+  PLAYER_CAR_PRESETS,
+  PLAYER_DIMENSIONS,
+  PlayerCarModel,
+  RemoteRacerState,
+  SyncedNpcPacket,
+  createDefaultCustomization,
+  buildRoomInviteUrl,
+  kmToMiles,
+  kmhToMph,
+  laneToX,
+  roadElevationAtZ,
+} from './types';
+import { generateProceduralVehicleSpec } from './vehicleGenerator';
+
+function makeSeededRand(seed = 1337) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+test('physics accelerates smoothly, shifts gears 1 through 6, and boosts with NOS', () => {
+  const player = createInitialPlayerState();
+  player.speedKmh = 45;
+  player.gear = 1;
+  player.nos = 80;
+
+  let t = 0;
+  for (let i = 0; i < 360; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: false, right: false, boost: i > 200 },
+      1 / 60,
+      t,
+      false
+    );
+  }
+
+  assert.ok(player.speedKmh > 250, `Expected high speed > 250 km/h, got ${player.speedKmh}`);
+  assert.ok(player.gear >= 5, `Expected gear >= 5, got ${player.gear}`);
+  assert.ok(player.nos < 80, `Expected NOS to drain while boosting, got ${player.nos}`);
+  assert.ok(player.z > 200, `Expected significant forward travel, got ${player.z}`);
+});
+
+test('physics steering updates lateral position, drift yaw, and clamps at highway guardrails', () => {
+  const player = createInitialPlayerState();
+  let t = 0;
+  let minYaw = 0;
+  for (let i = 0; i < 120; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: false, right: true, boost: false },
+      1 / 60,
+      t,
+      true
+    );
+    if (player.yaw < minYaw) minYaw = player.yaw;
+  }
+
+  assert.ok(player.x > 6.5 && player.x <= HIGHWAY_CONFIG.PLAYER_MAX_X + 0.05);
+  assert.ok(minYaw < -0.05, `Steering right should produce negative yaw angle, got minYaw=${minYaw}`);
+});
+
+test('No Hesi scoring awards Close Call only above 160 km/h and recharges NOS', () => {
+  const player = createInitialPlayerState();
+  const scoring = createInitialScoringState(0);
+  const traffic = createTrafficState();
+
+  const npc = spawnNpcAt(traffic, 2, 20, 'sedan', makeSeededRand(42));
+  player.x = npc.x + 2.35;
+  player.z = npc.z + 1.2;
+  player.speedKmh = 140;
+  player.nos = 30;
+
+  const slowRes = evaluateTrafficScoring(player, traffic.npcs, scoring, 1 / 60, 1.0, false);
+  assert.equal(slowRes.events.length, 0, 'Must not award near miss below 160 km/h');
+  assert.equal(scoring.closeCalls, 0);
+
+  player.speedKmh = 235;
+  const fastRes = evaluateTrafficScoring(player, traffic.npcs, scoring, 1 / 60, 1.1, false);
+  assert.equal(fastRes.events.length, 1, 'Should award close call at 235 km/h');
+  assert.equal(scoring.closeCalls, 1);
+  assert.ok(scoring.combo > 1.0, 'Combo multiplier must increase');
+  assert.ok(player.nos > 30, 'Near miss must recharge NOS');
+});
+
+test('solid 1:1 hitbox resolution prevents phasing through NPC cars even under sustained full throttle and hitCooldown', () => {
+  const player = createInitialPlayerState();
+  const scoring = createInitialScoringState(0);
+  const traffic = createTrafficState();
+
+  const truck = spawnNpcAt(traffic, 2, 12, 'box_truck', makeSeededRand(99));
+  truck.speedKmh = 68;
+  player.x = truck.x;
+  player.z = 5.0;
+  player.speedKmh = 240;
+
+  const minClearZ = (PLAYER_DIMENSIONS.length + NPC_DIMENSIONS.box_truck.length) * 0.5;
+
+  let t = 0;
+  for (let frame = 0; frame < 45; frame++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: false, right: false, boost: true },
+      1 / 60,
+      t,
+      false
+    );
+    truck.z += (truck.speedKmh / 3.6) * (1 / 60);
+    const solid = resolveSolidCollisions(player, traffic.npcs);
+    evaluateTrafficScoring(player, traffic.npcs, scoring, 1 / 60, t, false, solid.collidedNpc);
+
+    assert.ok(
+      player.z <= truck.z - minClearZ + 0.01,
+      `Frame ${frame}: player phased into truck! player.z=${player.z.toFixed(2)}, truckRear=${(truck.z - minClearZ).toFixed(2)}`
+    );
+  }
+
+  assert.ok(scoring.collisions >= 1, 'Collision must be recorded');
+  assert.equal(scoring.combo, 1.0, 'Combo must reset on collision');
+});
+
+test('remote rival cars dodge and never phase through NPC traffic', () => {
+  const traffic = createTrafficState();
+  const rand = makeSeededRand(2026);
+  const semi = spawnNpcAt(traffic, 2, 42, 'semi_truck', rand);
+  semi.speedKmh = 62;
+
+  const rival = {
+    smoothX: laneToX(2),
+    smoothZ: 10,
+    smoothYaw: 0,
+    smoothSpeedKmh: 225,
+    avoidOffsetX: 0,
+  };
+
+  const halfW = (PLAYER_DIMENSIONS.width + NPC_DIMENSIONS.semi_truck.width) * 0.5;
+  const halfL = (PLAYER_DIMENSIONS.length + NPC_DIMENSIONS.semi_truck.length) * 0.5;
+
+  for (let frame = 0; frame < 90; frame++) {
+    const dt = 1 / 60;
+    rival.smoothZ += (rival.smoothSpeedKmh / 3.6) * dt;
+    semi.z += (semi.speedKmh / 3.6) * dt;
+    resolveRivalTrafficAvoidance(rival, laneToX(2), traffic.npcs, dt);
+
+    const overlapped =
+      Math.abs(rival.smoothX - semi.x) < halfW - 0.02 &&
+      Math.abs(rival.smoothZ - semi.z) < halfL - 0.02;
+    assert.equal(
+      overlapped,
+      false,
+      `Frame ${frame}: rival phased through semi! rival=(${rival.smoothX.toFixed(2)},${rival.smoothZ.toFixed(2)}) semi=(${semi.x.toFixed(2)},${semi.z.toFixed(2)})`
+    );
+  }
+});
+
+test('dynamic variable-lane highway smoothly narrows from 5 to 4 to 3 lanes and expands back to 5', () => {
+  const seenLaneCounts = new Set<number>();
+  let prevLeft = getRoadBoundsAtZ(0).leftEdgeX;
+  let prevRight = getRoadBoundsAtZ(0).rightEdgeX;
+
+  for (let z = 0; z <= 2400; z += 10) {
+    const b = getRoadBoundsAtZ(z);
+    seenLaneCounts.add(b.laneCount);
+    assert.ok(b.rightEdgeX > b.leftEdgeX + 8, 'Road must remain at least ~3 lanes wide');
+    assert.ok(Math.abs(b.leftEdgeX - prevLeft) < 0.85, `Abrupt left wall jump at z=${z}`);
+    assert.ok(Math.abs(b.rightEdgeX - prevRight) < 0.85, `Abrupt right wall jump at z=${z}`);
+    prevLeft = b.leftEdgeX;
+    prevRight = b.rightEdgeX;
+  }
+
+  assert.ok(seenLaneCounts.has(5), 'Must include 5-lane Wangan sections');
+  assert.ok(seenLaneCounts.has(4), 'Must include 4-lane merge sections');
+  assert.ok(seenLaneCounts.has(3), 'Must include 3-lane C1 pinch sections');
+});
+
+test('procedural vehicle generator creates diverse specs across all 16 archetypes', () => {
+  const rand = makeSeededRand(777);
+  const allTypes: NpcVehicleType[] = [
+    'sedan',
+    'hatchback',
+    'kei_car',
+    'kei_truck',
+    'coupe',
+    'muscle_classic',
+    'wagon',
+    'taxi',
+    'van',
+    'suv',
+    'pickup',
+    'ambulance',
+    'box_truck',
+    'flatbed_truck',
+    'semi_truck',
+    'bus',
+  ];
+  const uniqueColors = new Set<string>();
+  const uniquePlates = new Set<string>();
+
+  for (const t of allTypes) {
+    const spec = generateProceduralVehicleSpec(t, rand);
+    assert.equal(spec.type, t);
+    assert.ok(spec.bodyHex.startsWith('#'));
+    assert.match(spec.plateCode, /^\d{2}-\d{2}$/);
+    uniqueColors.add(spec.bodyHex);
+    uniquePlates.add(spec.plateCode);
+  }
+
+  assert.ok(uniqueColors.size >= 8, 'Generator should produce rich paint variety across 16 types');
+  assert.ok(uniquePlates.size >= 14, 'Generator should produce unique Japanese plates');
+});
+
+test('clean high-speed driving unlocks Flow State tiers and 150% Overcharge NOS, resetting on crash', () => {
+  const player = createInitialPlayerState();
+  player.speedKmh = 210;
+  player.nos = 90;
+
+  let t = 0;
+  let sawTier1 = false;
+  let sawTier2 = false;
+  let sawTier3 = false;
+
+  // Drive cleanly at high speed for 32 simulated seconds
+  for (let i = 0; i < 32 * 30; i++) {
+    t += 1 / 30;
+    const res = stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: false, right: false, boost: false },
+      1 / 30,
+      t,
+      false
+    );
+    if (res.flowTierUp === 1) sawTier1 = true;
+    if (res.flowTierUp === 2) sawTier2 = true;
+    if (res.flowTierUp === 3) sawTier3 = true;
+  }
+
+  assert.equal(sawTier1, true, 'Should unlock Tier 1 IN THE ZONE');
+  assert.equal(sawTier2, true, 'Should unlock Tier 2 FLOW STATE');
+  assert.equal(sawTier3, true, 'Should unlock Tier 3 OVERDRIVE');
+  assert.equal(player.flowTier, 3);
+  assert.equal(player.maxNos, 150, 'OVERDRIVE must expand max NOS cap to 150%');
+  assert.ok(player.nos > 105, `Clean driving should charge Overcharge NOS above 100%, got ${player.nos}`);
+  assert.equal(computeFlowTier(35).topSpeedBonusKmh, 20);
+
+  // Crashing resets Flow State & clamps NOS back to standard 100% cap
+  applyCollisionImpact(player, player.x + 1.0);
+  assert.equal(player.flowTier, 0);
+  assert.equal(player.cleanStreakSec, 0);
+  assert.equal(player.maxNos, 100);
+  assert.ok(player.nos <= 100);
+});
+
+test('traffic AI signals blinkers BEFORE merging and yields when player flashes high beams', () => {
+  const rand = makeSeededRand(999);
+  const traffic = createTrafficState();
+  seedInitialTraffic(traffic, 0, 'rush_hour', rand);
+
+  assert.ok(traffic.npcs.length >= 10, 'Should seed dense traffic');
+
+  for (const npc of traffic.npcs) {
+    if (isHeavyVehicle(npc.type)) {
+      const [minL, maxL] = getSafeLaneRangeAtZ(npc.z, 120);
+      assert.ok(
+        npc.lane === minL || npc.lane === maxL || npc.lane === 0 || npc.lane === 4,
+        `Heavy vehicle ${npc.type} should stay in outer lanes, got lane ${npc.lane}`
+      );
+    }
+    const [minL, maxL] = getSafeLaneRangeAtZ(npc.z, 120);
+    const activeCount = maxL - minL + 1;
+    assert.ok(
+      countOccupiedLanesNearZ(traffic.npcs, npc.z, 12, minL, maxL) < activeCount,
+      'Must always preserve at least one navigable weave lane'
+    );
+  }
+
+  // Test High-Beam Yield: slow car directly ahead in lane 2 blinks FIRST, then smoothly merges aside!
+  const yieldTraffic = createTrafficState();
+  const aheadCar = spawnNpcAt(yieldTraffic, 2, 48, 'sedan', rand);
+  aheadCar.lane = 2;
+  aheadCar.targetLane = 2;
+  aheadCar.x = laneToX(2);
+
+  // First step with highBeamsOn=true -> car should turn on blinker (signalDir != 0) while STILL in lane 2!
+  const firstRes = stepTrafficAI(yieldTraffic, 15, 'normal', 1 / 30, rand, 220, laneToX(2), true);
+  assert.notEqual(aheadCar.signalDir, 0, 'NPC must flash its turn signal before changing lanes');
+  assert.ok(firstRes.yieldedNpcs.length >= 1, 'Yielded NPC should be reported for scoring feedback');
+
+  // After ~1.5s of simulated time, the car finishes gliding into an adjacent lane
+  for (let i = 0; i < 65; i++) {
+    stepTrafficAI(yieldTraffic, 15, 'normal', 1 / 30, rand, 220, laneToX(2), true);
+  }
+  assert.notEqual(aheadCar.targetLane, 2, 'Yielding NPC should glide out of the player lane');
+});
+
+test('all 4 expressway maps have distinct 3D flyover elevation profiles and road architectural features', () => {
+  const seenFeatures = new Set<string>();
+  const peakElevations: Record<string, number> = {};
+
+  for (const mapId of MAP_ORDER) {
+    let maxY = -Infinity;
+    let minY = Infinity;
+    for (let z = 0; z <= 3200; z += 40) {
+      const y = roadElevationAtZ(z, mapId);
+      if (y > maxY) maxY = y;
+      if (y < minY) minY = y;
+      const b = getRoadBoundsAtZ(z, mapId);
+      seenFeatures.add(b.feature);
+    }
+    peakElevations[mapId] = maxY - minY;
+    assert.ok(maxY - minY > 8, `Map ${mapId} must have noticeable 3D elevation relief`);
+  }
+
+  assert.ok(
+    peakElevations.rainbow_flyover > peakElevations.yokohane_tunnels,
+    'Rainbow Skyway Flyover should have the tallest elevation swings'
+  );
+  assert.ok(seenFeatures.has('tunnel'), 'Maps must include neon tunnels');
+  assert.ok(seenFeatures.has('suspension_bridge'), 'Maps must include suspension bridges');
+  assert.ok(seenFeatures.has('overpass_crossing'), 'Maps must include crossing elevated flyways');
+  assert.ok(seenFeatures.has('toll_plaza'), 'Maps must include ETC toll plazas');
+});
+
+test('anti-cheese shoulder penalty disables proximity multiplier after 3 seconds and enforces 3s cooldown', () => {
+  const player = createInitialPlayerState();
+  player.speedKmh = 210;
+  player.z = 50;
+
+  const nearbyRivals: RemoteRacerState[] = [
+    {
+      id: 'p2',
+      slot: 2,
+      name: 'RIVAL_A',
+      carModel: 'rx7_yellow',
+      role: 'racer',
+      tagColor: '#fde047',
+      isBot: false,
+      isHost: false,
+      x: 2.0,
+      z: 62,
+      speedKmh: 210,
+      yaw: 0,
+      isBraking: false,
+      isBoosting: false,
+      hazardsOn: false,
+      sirenOn: false,
+      passiveMode: false,
+      score: 1000,
+      combo: 2.0,
+      busts: 0,
+      lastUpdated: 0,
+    },
+    {
+      id: 'p3',
+      slot: 3,
+      name: 'RIVAL_B',
+      carModel: 'nsx_red',
+      role: 'racer',
+      tagColor: '#f43f5e',
+      isBot: false,
+      isHost: false,
+      x: -1.5,
+      z: 58,
+      speedKmh: 215,
+      yaw: 0,
+      isBraking: false,
+      isBoosting: false,
+      hazardsOn: false,
+      sirenOn: false,
+      passiveMode: false,
+      score: 1200,
+      combo: 2.5,
+      busts: 0,
+      lastUpdated: 0,
+    },
+  ];
+
+  // Clean in center lane -> Proximity Multiplier should be 2.0x (2 nearby racers)
+  player.x = 0;
+  updateProximityMultiplier(player, nearbyRivals, 'self', true);
+  assert.equal(player.proximityCount, 2);
+  assert.equal(player.proximityMult, 2.0);
+
+  // Hug the right shoulder for 3.3 seconds -> triggers Anti-Cheese penalty
+  let t = 0;
+  for (let i = 0; i < 100; i++) {
+    t += 1 / 30;
+    player.x = 7.75; // right shoulder edge
+    stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: false, right: true, boost: false },
+      1 / 30,
+      t,
+      false,
+      { antiCheeseShoulder: true }
+    );
+  }
+  assert.ok(player.shoulderCheeseSec >= 3.0, 'Should record >3s of shoulder riding');
+  updateProximityMultiplier(player, nearbyRivals, 'self', true);
+  assert.equal(player.proximityMult, 1.0, 'Proximity multiplier must be disabled during shoulder cheese');
+
+  // Return to center lane -> 3-second cooldown still keeps proximity disabled initially
+  player.x = 0;
+  stepPlayerPhysics(
+    player,
+    { throttle: true, brake: false, left: false, right: false, boost: false },
+    1 / 30,
+    t + 0.05,
+    false,
+    { antiCheeseShoulder: true }
+  );
+  assert.ok(player.shoulderPenaltyCooldown > 2.5, 'Must enforce 3s cooldown upon returning to traffic');
+  updateProximityMultiplier(player, nearbyRivals, 'self', true);
+  assert.equal(player.proximityMult, 1.0, 'Proximity must remain disabled during 3s cooldown');
+});
+
+test('reconcileSyncedTraffic smoothly syncs server traffic packets without duplicates or desync', () => {
+  const traffic = createTrafficState();
+  const packets: SyncedNpcPacket[] = [
+    {
+      id: 101,
+      type: 'sedan',
+      specSeed: 4001,
+      lane: 2,
+      targetLane: 2,
+      x: 0,
+      z: 80,
+      speedKmh: 84,
+      isBraking: false,
+      signalDir: 0,
+      yaw: 0,
+    },
+    {
+      id: 102,
+      type: 'box_truck',
+      specSeed: 4002,
+      lane: 4,
+      targetLane: 4,
+      x: laneToX(4),
+      z: 120,
+      speedKmh: 72,
+      isBraking: true,
+      signalDir: -1,
+      yaw: 0.05,
+    },
+  ];
+
+  reconcileSyncedTraffic(traffic, packets, 1 / 60);
+  assert.equal(traffic.npcs.length, 2);
+  assert.equal(traffic.npcs[0].id, 101);
+  assert.equal(traffic.npcs[1].signalDir, -1);
+
+  // Advance server packet smoothly and remove stale ID 101
+  const nextPackets: SyncedNpcPacket[] = [
+    {
+      ...packets[1],
+      z: 123,
+      x: laneToX(4) - 0.8,
+    },
+  ];
+  reconcileSyncedTraffic(traffic, nextPackets, 1 / 60);
+  assert.equal(traffic.npcs.length, 1, 'Removed server NPCs should be pruned cleanly');
+  assert.equal(traffic.npcs[0].id, 102);
+  assert.ok(traffic.npcs[0].z > 120, 'Synced NPC Z should smoothly track server packet');
+});
+
+test('computeCarPerformance enforces balanced pros/cons trade-offs and Lobby forceStock parity', () => {
+  const stock = computeCarPerformance('r32_blue', createDefaultTuning(), 'AWD', false);
+  assert.equal(stock.deltas.topSpeedKmh, 0);
+
+  const wangan = computeCarPerformance(
+    'r32_blue',
+    { ...createDefaultTuning(), engine: 'wangan_build', aero: 'low_drag' },
+    'AWD',
+    false
+  );
+  assert.ok(wangan.effectiveTopSpeedKmh > stock.effectiveTopSpeedKmh + 20, 'Wangan + low-drag must raise top speed');
+  assert.ok(wangan.effectiveTopSpeedKmh <= 308, 'Top speed must remain capped against glitchy OP speeds');
+  assert.ok(wangan.gripLevel < stock.gripLevel - 0.15, 'High-power low-drag must trade off grip');
+  assert.ok(wangan.slipSensitivity > stock.slipSensitivity + 0.2, 'High-power low-drag must raise brake slip risk');
+
+  const gripSpec = computeCarPerformance(
+    'r32_blue',
+    { ...createDefaultTuning(), tires: 'semi_slick', aero: 'high_downforce' },
+    'AWD',
+    false
+  );
+  assert.ok(gripSpec.gripLevel > stock.gripLevel + 0.2, 'Semi-slick + GT wing must strongly boost grip');
+  assert.ok(gripSpec.effectiveTopSpeedKmh < stock.effectiveTopSpeedKmh, 'High downforce + slicks must cost top speed');
+
+  const forcedStock = computeCarPerformance(
+    'r32_blue',
+    { ...createDefaultTuning(), engine: 'wangan_build', weight: 'carbon_shell' },
+    'AWD',
+    true
+  );
+  assert.equal(forcedStock.effectiveTopSpeedKmh, stock.effectiveTopSpeedKmh, 'forceStock must enforce stock parity');
+  assert.equal(forcedStock.deltas.topSpeedKmh, 0);
+});
+
+test('diagonal headingAngle steering, hard-brake tireSlip, and C&R PvP headstart hold work cleanly', () => {
+  const player = createInitialPlayerState();
+  player.speedKmh = 240;
+
+  let t = 0;
+  for (let i = 0; i < 20; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: false, right: true, boost: false },
+      1 / 60,
+      t,
+      false
+    );
+  }
+  assert.ok(player.headingAngle > 0.05, 'Turning right should angle car diagonally to slice gaps');
+  assert.ok(player.vx > 4.0, 'Diagonal heading should translate into crisp lateral velocity');
+
+  // Slam brakes while steering at high speed -> triggers tireSlip!
+  let peakSlip = 0;
+  for (let i = 0; i < 30; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: false, brake: true, left: true, right: false, boost: false },
+      1 / 60,
+      t,
+      false,
+      { tuning: { ...createDefaultTuning(), tires: 'drift_spec', brakes: 'carbon_ceramic' } }
+    );
+    peakSlip = Math.max(peakSlip, player.tireSlip);
+  }
+  assert.ok(peakSlip > 0.2, `Hard braking mid-turn should induce tire slip (got ${peakSlip})`);
+
+  // C&R PvP Player Cop headstart hold locks car at staging line
+  const cop = createInitialPlayerState();
+  cop.speedKmh = 120;
+  for (let i = 0; i < 90; i++) {
+    stepPlayerPhysics(
+      cop,
+      { throttle: true, brake: false, left: false, right: false, boost: true },
+      1 / 60,
+      i / 60,
+      false,
+      { headstartFrozen: true }
+    );
+  }
+  assert.equal(cop.speedKmh, 0, 'Headstart frozen Player Cop must stay pinned at 0 km/h');
+  assert.equal(cop.isBoosting, false);
+});
+
+test('anti-wall traffic guard guarantees an open lane even in midnight_jam and adaptive modes', () => {
+  const rand = makeSeededRand(9001);
+  for (const density of ['midnight_jam', 'adaptive'] as const) {
+    const traffic = createTrafficState();
+    seedInitialTraffic(traffic, 0, density, rand);
+
+    let playerZ = 0;
+    for (let step = 0; step < 260; step++) {
+      playerZ += 3.2;
+      stepTrafficAI(traffic, playerZ, density, 1 / 30, rand, 210, 0, false, {
+        mapId: 'shuto_c1',
+        trafficSpeed: 'adaptive',
+      });
+    }
+
+    assert.ok(traffic.npcs.length >= 6, `${density} should populate healthy traffic`);
+    for (const npc of traffic.npcs) {
+      const [safeMinLane, safeMaxLane] = getSafeLaneRangeAtZ(npc.z, 60, 'shuto_c1');
+      const totalActiveLanes = safeMaxLane - safeMinLane + 1;
+      const occupied = countOccupiedLanesNearZ(traffic.npcs, npc.z, 15, npc.id);
+      if (totalActiveLanes >= 3) {
+        assert.ok(
+          occupied < totalActiveLanes,
+          `Traffic must never form an unpassable ${totalActiveLanes}-lane wall at z=${npc.z.toFixed(1)}`
+        );
+      }
+    }
+  }
+});
+
+test('adaptive traffic speed spawns diverse driver kinds and multi-player anchorZs populate distant clusters', () => {
+  const rand = makeSeededRand(4242);
+  const traffic = createTrafficState();
+  for (let i = 0; i < 200; i++) {
+    stepTrafficAI(traffic, 1200, 'adaptive', 1 / 30, rand, 200, 0, false, {
+      mapId: 'all_in_one',
+      trafficSpeed: 'adaptive',
+      anchorZs: [100, 1200],
+    });
+  }
+
+  const nearFirst = traffic.npcs.filter((n) => n.z > 80 && n.z < 520).length;
+  const nearSecond = traffic.npcs.filter((n) => n.z > 1180 && n.z < 1620).length;
+  assert.ok(nearFirst >= 3, `Expected synced traffic near distant player #1 (z=100), got ${nearFirst}`);
+  assert.ok(nearSecond >= 3, `Expected synced traffic near distant player #2 (z=1200), got ${nearSecond}`);
+
+  const driverKinds = new Set(traffic.npcs.map((n) => n.driverKind));
+  assert.ok(driverKinds.size >= 2, `Adaptive traffic should create varied driver behaviors, got ${[...driverKinds].join(',')}`);
+});
+
+test('all_in_one Grand Tour map seamlessly traverses bridges, tunnels, flyovers, and toll plazas', () => {
+  assert.ok(MAP_ORDER.includes('all_in_one'), 'all_in_one must be registered in MAP_ORDER');
+  const features = new Set<string>();
+  for (let z = 0; z < 4400; z += 45) {
+    features.add(getRoadBoundsAtZ(z, 'all_in_one').feature);
+  }
+  assert.ok(features.has('tunnel'), 'Grand Tour should include tunnel segment');
+  assert.ok(features.has('suspension_bridge'), 'Grand Tour should include suspension bridge');
+  assert.ok(features.has('flyover_climb'), 'Grand Tour should include elevated flyover');
+  assert.ok(features.has('toll_plaza'), 'Grand Tour should include Wangan toll plaza');
+});
+
+test('resolveRivalRamming resolves physical door-to-door slams and respects passiveMode ghosting', () => {
+  const player = createInitialPlayerState();
+  player.x = 0.4;
+  player.z = 100;
+  player.speedKmh = 230;
+  player.vx = 5;
+
+  const rival: RemoteRacerState = {
+    id: 'rival-1',
+    slot: 2,
+    name: 'KAZU_GT',
+    carModel: 'rx7_yellow',
+    role: 'racer',
+    tagColor: '#facc15',
+    isBot: true,
+    isHost: false,
+    x: 1.1,
+    z: 100.3,
+    speedKmh: 210,
+    yaw: 0,
+    isBraking: false,
+    isBoosting: false,
+    hazardsOn: false,
+    sirenOn: false,
+    passiveMode: false,
+    score: 500,
+    combo: 1.5,
+    busts: 0,
+    lastUpdated: 0,
+  };
+
+  const res = resolveRivalRamming(player, [rival], 'self', 1.1, 'shuto_c1');
+  assert.equal(res.rammedRacer?.id, 'rival-1', 'Overlapping non-passive rival should trigger physical ram');
+  assert.ok(Math.abs(res.pushVxOnTarget) > 3, 'Ram must emit lateral shove impulse');
+  assert.ok(Number.isFinite(player.x) && Number.isFinite(player.speedKmh), 'Player physics must stay finite');
+
+  // Passive mode ghosts cleanly with zero ram hit
+  player.passiveMode = true;
+  player.ramCooldown = 0;
+  player.x = 1.0;
+  const ghostRes = resolveRivalRamming(player, [rival], 'self', 1.0, 'shuto_c1');
+  assert.equal(ghostRes.rammedRacer, null, 'Passive mode must disable car-to-car ramming');
+});
+
+test('Spacebar handbrake initiates sharp drift, triggers progressive rear grip loss when held too long, and recovers smoothly', () => {
+  const player = createInitialPlayerState();
+  player.speedKmh = 235;
+
+  // Short handbrake tap (0.25s) while steering right -> crisp drift yaw without full spinout
+  let t = 0;
+  for (let i = 0; i < 15; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: false, right: true, boost: false, handbrake: true },
+      1 / 60,
+      t,
+      false
+    );
+  }
+  assert.equal(player.isHandbraking, true);
+  assert.ok(player.headingAngle > 0.1, `Short handbrake pull should kick tail into diagonal drift, got heading=${player.headingAngle.toFixed(3)}`);
+  assert.ok(player.tireSlip > 0.25, `Handbrake should induce tire slip, got ${player.tireSlip.toFixed(3)}`);
+  assert.ok(player.speedKmh < 235, 'Handbrake should scrub forward speed');
+
+  // Keep holding handbrake too hard/too long (~1.4s more) -> rearGripLoss escalates significantly
+  for (let i = 0; i < 85; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: false, right: true, boost: false, handbrake: true },
+      1 / 60,
+      t,
+      false
+    );
+  }
+  const peakGripLoss = player.rearGripLoss;
+  assert.ok(peakGripLoss > 0.55, `Holding handbrake too long at speed must cause major rear grip loss, got ${peakGripLoss.toFixed(3)}`);
+  assert.ok(player.handbrakeHoldSec > 1.5, `Expected handbrakeHoldSec > 1.5s, got ${player.handbrakeHoldSec.toFixed(2)}`);
+
+  // Release handbrake and hold throttle -> rearGripLoss recovers cleanly toward 0
+  for (let i = 0; i < 120; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: false, right: false, boost: false, handbrake: false },
+      1 / 60,
+      t,
+      false
+    );
+  }
+  assert.equal(player.isHandbraking, false);
+  assert.ok(player.rearGripLoss < 0.05, `Releasing handbrake should smoothly recover rear traction, got ${player.rearGripLoss.toFixed(3)}`);
+});
+
+test('humanized NPC traffic exhibits organic off-center lane wander and varied driver headway without forming walls', () => {
+  const rand = makeSeededRand(7331);
+  const traffic = createTrafficState();
+  seedInitialTraffic(traffic, 0, 'rush_hour', rand);
+
+  const uniqueLaneBiases = new Set(traffic.npcs.map((n) => (n.laneBiasX ?? 0).toFixed(3)));
+  const uniqueHeadways = new Set(traffic.npcs.map((n) => (n.headwayFactor ?? 1).toFixed(3)));
+  assert.ok(uniqueLaneBiases.size >= 6, 'NPCs should have distinct personal off-center lane biases');
+  assert.ok(uniqueHeadways.size >= 6, 'NPCs should have varied following headways');
+
+  let playerZ = 0;
+  for (let i = 0; i < 120; i++) {
+    playerZ += 1.5;
+    stepTrafficAI(traffic, playerZ, 'rush_hour', 1 / 30, rand, 180, 0, false, {
+      mapId: 'shuto_c1',
+      trafficSpeed: 'adaptive',
+    });
+  }
+
+  const offRailCount = traffic.npcs.filter((n) => Math.abs(n.x - laneToX(n.lane)) > 0.04).length;
+  assert.ok(
+    offRailCount >= Math.floor(traffic.npcs.length * 0.5),
+    `Expected majority of NPCs to drive organically off exact center rails (${offRailCount}/${traffic.npcs.length})`
+  );
+});
+
+test('reconcileSyncedTraffic extrapolates 20Hz packets smoothly across 60Hz frames with zero backward rubberband jitter', () => {
+  const traffic = createTrafficState();
+  const packet: SyncedNpcPacket = {
+    id: 501,
+    type: 'coupe',
+    specSeed: 9001,
+    lane: 1,
+    targetLane: 1,
+    x: laneToX(1),
+    z: 100,
+    speedKmh: 96,
+    isBraking: false,
+    signalDir: 0,
+    yaw: 0,
+  };
+
+  // Initial sync at age 0
+  reconcileSyncedTraffic(traffic, [packet], 1 / 60, 0);
+  let prevZ = traffic.npcs[0].z;
+
+  // Simulate 4 consecutive 60Hz frames before the next 20Hz server snapshot arrives (same packet, growing packetAgeSec)
+  for (let f = 1; f <= 4; f++) {
+    const packetAgeSec = f / 60;
+    reconcileSyncedTraffic(traffic, [packet], 1 / 60, packetAgeSec);
+    const curZ = traffic.npcs[0].z;
+    assert.ok(
+      curZ > prevZ + 0.15 && curZ < prevZ + 1.5,
+      `Frame ${f}: synced NPC must advance smoothly forward without backward jitter or teleporting (prev=${prevZ.toFixed(3)}, cur=${curZ.toFixed(3)})`
+    );
+    prevZ = curZ;
+  }
+
+  // Next 20Hz server packet arrives 50ms later (+1.33m) -> no sudden teleport jump
+  const nextPacket: SyncedNpcPacket = {
+    ...packet,
+    z: packet.z + (packet.speedKmh / 3.6) * 0.05,
+  };
+  reconcileSyncedTraffic(traffic, [nextPacket], 1 / 60, 0);
+  const afterNextZ = traffic.npcs[0].z;
+  assert.ok(
+    afterNextZ >= prevZ - 0.001 && afterNextZ < prevZ + 1.5,
+    `New server packet must never pull NPC backward or jump violently (prev=${prevZ.toFixed(3)}, after=${afterNextZ.toFixed(3)})`
+  );
+});
+
+test('straight-line driving keeps zero yaw, zero lateral drift, and zero roll bias', () => {
+  const player = createInitialPlayerState();
+  let t = 0;
+  for (let i = 0; i < 120; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: false, right: false, boost: i > 60 },
+      1 / 60,
+      t,
+      false
+    );
+  }
+  assert.equal(player.x, 0, 'Straight driving must stay dead center on X=0');
+  assert.equal(player.vx, 0, 'Straight driving must have zero lateral velocity');
+  assert.equal(player.yaw, 0, 'Straight driving must have strictly zero yaw tilt');
+  assert.equal(player.bodyRoll, 0, 'Straight driving must have strictly zero body roll');
+});
+
+test('Forza tuning sliders and AWD vs RWD drivetrain create distinct measurable performance trade-offs', () => {
+  const baseTuning = createDefaultTuning();
+  const awd = computeCarPerformance('r32_blue', baseTuning, 'AWD', false);
+  const rwd = computeCarPerformance('r32_blue', baseTuning, 'RWD', false);
+
+  assert.ok(rwd.effectiveTopSpeedKmh > awd.effectiveTopSpeedKmh, 'RWD must have higher top speed than AWD');
+  assert.ok(rwd.nosGainMult > awd.nosGainMult, 'RWD must build NOS faster than AWD');
+  assert.ok(awd.gripLevel > rwd.gripLevel, 'AWD must have stronger wet/weave grip than RWD');
+  assert.ok(awd.accelMult > rwd.accelMult, 'AWD must accelerate harder off the line than RWD');
+
+  const tallGears = computeCarPerformance(
+    'r32_blue',
+    { ...baseTuning, sliders: { ...baseTuning.sliders!, finalDrive: 0, downforce: 0 } },
+    'AWD',
+    false
+  );
+  const shortGears = computeCarPerformance(
+    'r32_blue',
+    { ...baseTuning, sliders: { ...baseTuning.sliders!, finalDrive: 100, downforce: 100 } },
+    'AWD',
+    false
+  );
+
+  assert.ok(
+    tallGears.effectiveTopSpeedKmh > shortGears.effectiveTopSpeedKmh + 8,
+    'Tall finalDrive + low downforce must significantly raise top speed'
+  );
+  assert.ok(
+    shortGears.accelMult > tallGears.accelMult && shortGears.gripLevel > tallGears.gripLevel,
+    'Short finalDrive + high downforce must boost acceleration and cornering grip'
+  );
+});
+
+test('light side-scrape preserves combo and momentum while heavy crash spins out NPC realistically', () => {
+  const rand = makeSeededRand(5150);
+  const traffic = createTrafficState();
+  const scoring = createInitialScoringState(0);
+  scoring.combo = 4.5;
+  scoring.comboTimer = 1.0;
+
+  // 1) Shallow light paint scrape while needling past a sedan
+  const npc1 = spawnNpcAt(traffic, 2, 100, 'sedan', rand);
+  npc1.x = 0;
+  npc1.speedKmh = 95;
+  const player = createInitialPlayerState();
+  player.z = 100.2;
+  player.speedKmh = 220;
+  player.vx = 2.0;
+  const halfW = (PLAYER_DIMENSIONS.width + NPC_DIMENSIONS.sedan.width) * 0.5;
+  player.x = npc1.x + halfW - 0.16; // 16cm shallow graze
+
+  const scrapeRes = resolveSolidCollisions(player, traffic.npcs, 'shuto_c1', false);
+  assert.equal(scrapeRes.impactKind, 'scrape', 'Shallow side graze must classify as light scrape');
+  assert.ok(player.speedKmh > 205, `Light scrape must not dead-stop player (got ${player.speedKmh})`);
+
+  const scoreAfterScrape = evaluateTrafficScoring(
+    player,
+    traffic.npcs,
+    scoring,
+    1 / 60,
+    2.0,
+    false,
+    scrapeRes.collidedNpc,
+    0,
+    [],
+    scrapeRes.impactKind
+  );
+  assert.equal(scoreAfterScrape.collidedNpc, null, 'Light scrape must not trigger heavy collision wipe');
+  assert.ok(scoring.combo >= 4.0, `Light scrape must preserve combo (got ${scoring.combo})`);
+
+  // 2) Heavy high-speed rear-end crash -> launches NPC into realistic spin-out
+  const npc2 = spawnNpcAt(traffic, 3, 200, 'coupe', rand);
+  npc2.x = laneToX(3);
+  npc2.speedKmh = 80;
+  player.x = npc2.x + 0.45;
+  player.z = npc2.z - ((PLAYER_DIMENSIONS.length + NPC_DIMENSIONS.coupe.length) * 0.5 - 0.45);
+  player.speedKmh = 250;
+
+  const heavyRes = resolveSolidCollisions(player, traffic.npcs, 'shuto_c1', false);
+  assert.equal(heavyRes.impactKind, 'rear', 'High-speed rear slam must classify as rear crash');
+  assert.ok((npc2.crashSpinTimer ?? 0) > 1.0, 'Struck NPC must enter active spin-out timer');
+  assert.ok(Math.abs(npc2.crashYawVel ?? 0) > 1.5, 'Struck NPC must gain angular spin velocity');
+
+  const yawBefore = npc2.yaw;
+  stepTrafficAI(traffic, player.z, 'normal', 1 / 30, rand, player.speedKmh, player.x, false);
+  assert.notEqual(npc2.yaw, yawBefore, 'Traffic AI step must animate NPC crash spin yaw');
+});
+
+test('solid side-to-side rival ramming never phases through bots even during ramCooldown', () => {
+  const player = createInitialPlayerState();
+  player.z = 250;
+  player.speedKmh = 225;
+  player.vx = 6.5;
+  player.ramCooldown = 0.28; // Active cooldown from a previous hit
+
+  const bot: RemoteRacerState = {
+    id: 'bot-solid',
+    slot: 3,
+    name: 'APEX_99',
+    carModel: 'nsx_red',
+    role: 'racer',
+    tagColor: '#c084fc',
+    isBot: true,
+    isHost: false,
+    x: 0.0,
+    z: 250.2,
+    speedKmh: 215,
+    yaw: 0,
+    isBraking: false,
+    isBoosting: false,
+    hazardsOn: false,
+    sirenOn: false,
+    passiveMode: false,
+    score: 800,
+    combo: 1.5,
+    busts: 0,
+    lastUpdated: 0,
+  };
+
+  player.x = -0.8; // Overlapping bot from the left side
+  resolveRivalRamming(player, [bot], 'self', 1.0, 'shuto_c1', false);
+  const minSepX = PLAYER_DIMENSIONS.width + 0.08;
+  assert.ok(
+    Math.abs(player.x - bot.x) >= minSepX - 0.01,
+    `Player must stay solidly outside bot hitbox even during ramCooldown (dx=${Math.abs(player.x - bot.x).toFixed(3)}, min=${minSepX.toFixed(3)})`
+  );
+});
+
+test('oncoming 2-lane highway spawns wrong-way traffic, awards 2.2x flow score, and guards front spawns', () => {
+  const rand = makeSeededRand(8888);
+  const traffic = createTrafficState();
+
+  // Step with oncomingTraffic enabled across two human anchors
+  for (let i = 0; i < 120; i++) {
+    stepTrafficAI(traffic, 400, 'normal', 1 / 30, rand, 210, 0, false, {
+      mapId: 'shuto_c1',
+      trafficSpeed: 'standard',
+      oncomingTraffic: true,
+      anchorZs: [400, 620],
+    });
+  }
+
+  const oncomingCars = traffic.npcs.filter((n) => n.isOncoming);
+  assert.ok(oncomingCars.length >= 2, `Expected oncoming cars to spawn, got ${oncomingCars.length}`);
+
+  // Confirm oncoming cars travel toward -Z (head-on toward player)
+  const sample = oncomingCars[0];
+  const zBefore = sample.z;
+  stepTrafficAI(traffic, 400, 'normal', 1 / 30, rand, 210, 0, false, {
+    mapId: 'shuto_c1',
+    trafficSpeed: 'standard',
+    oncomingTraffic: true,
+    anchorZs: [400, 620],
+  });
+  assert.ok(sample.z < zBefore, 'Oncoming cars must drive toward decreasing Z (head-on)');
+
+  // Confirm 2.2x oncoming flow score bonus in scoring engine
+  const playerNormal = createInitialPlayerState();
+  playerNormal.speedKmh = 230;
+  playerNormal.isOncomingLane = false;
+  const sNormal = createInitialScoringState(0);
+  evaluateTrafficScoring(playerNormal, [], sNormal, 0.05, 1.0, false);
+
+  const playerWrongWay = createInitialPlayerState();
+  playerWrongWay.speedKmh = 230;
+  playerWrongWay.isOncomingLane = true;
+  const sWrongWay = createInitialScoringState(0);
+  evaluateTrafficScoring(playerWrongWay, [], sWrongWay, 0.05, 1.0, false);
+
+  assert.ok(
+    sWrongWay.score > sNormal.score * 2.0,
+    `Oncoming wrong-way driving must award ~2.2x flow score (normal=${sNormal.score.toFixed(1)}, oncoming=${sWrongWay.score.toFixed(1)})`
+  );
+});
+
+test('Ferrari F40 preset defaults to RWD supercar spec and steps cleanly in physics engine', () => {
+  const f40Preset = PLAYER_CAR_PRESETS.ferrari_f40;
+  assert.equal(f40Preset.style, 'f40');
+  assert.equal(f40Preset.engineType, 'f40_v8');
+
+  const f40Custom = createDefaultCustomization('ferrari_f40');
+  assert.equal(f40Custom.model, 'ferrari_f40');
+  assert.equal(f40Custom.drivetrain, 'RWD');
+  assert.equal(f40Custom.paintHex.toLowerCase(), f40Preset.bodyHex.toLowerCase());
+
+  const f40Perf = computeCarPerformance('ferrari_f40', f40Custom.tuning, f40Custom.drivetrain, false);
+  const ae86Perf = computeCarPerformance('ae86_panda', createDefaultTuning(), 'RWD', false);
+  assert.ok(
+    f40Perf.effectiveTopSpeedKmh > ae86Perf.effectiveTopSpeedKmh + 15,
+    `F40 top speed (${f40Perf.effectiveTopSpeedKmh}) should notably exceed AE86 (${ae86Perf.effectiveTopSpeedKmh})`
+  );
+
+  const player = createInitialPlayerState();
+  let t = 0;
+  for (let i = 0; i < 90; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: i > 30 && i < 60, right: false, boost: i > 45 },
+      1 / 60,
+      t,
+      false,
+      { carModel: 'ferrari_f40', drivetrain: 'RWD', tuning: f40Custom.tuning }
+    );
+  }
+  assert.ok(player.speedKmh > 140, `Expected F40 to accelerate strongly (got ${player.speedKmh.toFixed(1)} km/h)`);
+  assert.ok(player.x < -0.5, `Expected steering left to move F40 into left lane (x=${player.x.toFixed(2)})`);
+  assert.ok(player.steerInput < 0, `Expected negative steerInput for left turn (steerInput=${player.steerInput.toFixed(3)})`);
+});
+
+test('validateGlbBuffer accepts valid GLB v2 headers and rejects HTML/truncated responses', () => {
+  const valid = new ArrayBuffer(64);
+  const dv = new DataView(valid);
+  dv.setUint32(0, 0x46546c67, true); // "glTF"
+  dv.setUint32(4, 2, true);          // version 2
+  dv.setUint32(8, 64, true);         // byteLength
+  assert.doesNotThrow(() => validateGlbBuffer(valid));
+
+  const html = new TextEncoder().encode('<!doctype html><html><body>Proxy Error</body></html>').buffer;
+  assert.throws(() => validateGlbBuffer(html), /Invalid GLB magic header/);
+
+  const truncated = new ArrayBuffer(32);
+  const tdv = new DataView(truncated);
+  tdv.setUint32(0, 0x46546c67, true);
+  tdv.setUint32(4, 2, true);
+  tdv.setUint32(8, 3000000, true);
+  assert.throws(() => validateGlbBuffer(truncated), /Truncated GLB payload/);
+});
+
+test('reconcileSyncedTraffic preserves local crash spin-out across 20Hz server ticks and syncs server crash packets', () => {
+  const traffic = createTrafficState();
+  const basePacket: SyncedNpcPacket = {
+    id: 777,
+    type: 'sedan',
+    specSeed: 1234,
+    lane: 2,
+    targetLane: 2,
+    x: 0,
+    z: 150,
+    speedKmh: 92,
+    isBraking: false,
+    signalDir: 0,
+    yaw: 0,
+  };
+
+  reconcileSyncedTraffic(traffic, [basePacket], 1 / 60, 0, 'shuto_c1');
+  const npc = traffic.npcs[0];
+
+  // Simulate player slamming NPC into a sideways spin-out while server packet is still pre-crash
+  npc.crashVx = 6.5;
+  npc.crashYawVel = 4.2;
+  npc.crashSpinTimer = 1.6;
+  npc.crashHazardTimer = 4.0;
+  npc.localCrashTimer = 0.5;
+
+  for (let f = 0; f < 6; f++) {
+    reconcileSyncedTraffic(traffic, [basePacket], 1 / 30, 0.02, 'shuto_c1');
+  }
+  assert.ok(Math.abs(npc.yaw) > 0.35, `Local crash spin yaw must NOT be snapped back by uncrashed server ticks (yaw=${npc.yaw.toFixed(3)})`);
+  assert.ok(Math.abs(npc.x) > 0.4, `Local crash lateral shove must continue spinning out (x=${npc.x.toFixed(3)})`);
+
+  // Once server receives npc:impact and echoes crashSpinTimer/crashVx, client tracks server crash smoothly
+  const crashedPacket: SyncedNpcPacket = {
+    ...basePacket,
+    x: 1.4,
+    yaw: 0.9,
+    speedKmh: 62,
+    isBraking: true,
+    crashVx: 4.1,
+    crashYawVel: 2.6,
+    crashSpinTimer: 1.1,
+    crashHazardTimer: 3.4,
+  };
+  for (let f = 0; f < 12; f++) {
+    reconcileSyncedTraffic(traffic, [crashedPacket], 1 / 30, 0, 'shuto_c1');
+  }
+  assert.ok((npc.crashSpinTimer ?? 0) > 0.4, 'Synced server crash spin must persist cleanly');
+  assert.ok((npc.crashHazardTimer ?? 0) > 1.0, 'Synced crash hazards must remain active');
+});
+
+test('intervening NPC vehicle blocks hitting rivals through traffic while allowing clear door-to-door hits', () => {
+  const traffic = createTrafficState();
+  const blocker = spawnNpcAt(traffic, 2, 102, 'sedan', makeSeededRand(11));
+  blocker.x = 0;
+
+  const player = createInitialPlayerState();
+  player.x = 0;
+  player.z = 100.0;
+  player.speedKmh = 235;
+  player.vx = 5.0;
+
+  const rival: RemoteRacerState = {
+    id: 'rival-blocked',
+    slot: 2,
+    name: 'TOKYO_RUNNER',
+    carModel: 'supra_white',
+    role: 'racer',
+    tagColor: '#38bdf8',
+    isBot: true,
+    isHost: false,
+    x: 0.2,
+    z: 103.8,
+    speedKmh: 215,
+    yaw: 0,
+    isBraking: false,
+    isBoosting: false,
+    hazardsOn: false,
+    sirenOn: false,
+    passiveMode: false,
+    score: 1200,
+    combo: 1.5,
+    busts: 0,
+    lastUpdated: 0,
+  };
+
+  const blockedRes = resolveRivalRamming(player, [rival], 'self', 1.0, 'shuto_c1', false, traffic.npcs);
+  assert.equal(blockedRes.rammedRacer, null, 'Player must NEVER ram a rival straight through an intervening NPC car');
+
+  // Move NPC blocker away to outer lane 4 -> direct rival collision now succeeds
+  blocker.x = laneToX(4);
+  player.x = 0.8;
+  player.z = 103.6;
+  const openRes = resolveRivalRamming(player, [rival], 'self', 1.0, 'shuto_c1', false, traffic.npcs);
+  assert.equal(openRes.rammedRacer?.id, 'rival-blocked', 'Open lane rival ramming must still resolve cleanly');
+});
+
+test('resolveBotVsNpcCollisions separates overlapping AI bots from NPCs and spins struck NPCs', () => {
+  const traffic = createTrafficState();
+  const npc = spawnNpcAt(traffic, 2, 180, 'coupe', makeSeededRand(33));
+  npc.x = laneToX(2);
+  npc.speedKmh = 84;
+
+  const bot = {
+    x: npc.x + 0.15,
+    z: npc.z - 2.2,
+    speedKmh: 235,
+    yaw: 0,
+    targetLane: 2,
+    laneTimer: 1.0,
+    ramStunTimer: 0,
+    isBraking: false,
+  };
+
+  const hit = resolveBotVsNpcCollisions(bot, traffic.npcs, 'shuto_c1', false);
+  assert.equal(hit?.id, npc.id, 'Server bot overlapping NPC must register solid collision');
+  assert.equal(bot.isBraking, true, 'Colliding bot must brake');
+  assert.ok(bot.z <= npc.z - (PLAYER_DIMENSIONS.length + NPC_DIMENSIONS.coupe.length) * 0.5 + 0.01, 'Bot must not phase forward through NPC');
+  assert.ok((npc.crashSpinTimer ?? 0) > 0.5, 'NPC struck by high-speed bot must spin out realistically');
+});
+
+test('all 13 car presets, GLB cop routing, and MPH telemetry conversions work consistently', () => {
+  const expectedModels: PlayerCarModel[] = [
+    'r32_blue',
+    'rx7_yellow',
+    'nsx_red',
+    'supra_white',
+    'ae86_panda',
+    'evo_purple',
+    'ferrari_f40',
+    'grotti_cheetah',
+    'jdm_sport_99',
+    'kiri_94_racemod',
+    'low_poly_car',
+    'nfr_90',
+    'thunderbolt_96',
+  ];
+
+  for (const model of expectedModels) {
+    assert.ok(PLAYER_CAR_PRESETS[model], `Missing preset for ${model}`);
+    const perf = computeCarPerformance(model, createDefaultTuning(), 'RWD', false);
+    assert.equal(perf.effectiveTopSpeedMph, kmhToMph(perf.effectiveTopSpeedKmh));
+    assert.equal(perf.boostTopSpeedMph, kmhToMph(perf.boostTopSpeedKmh));
+  }
+
+  // GLB mapping for upgraded RX-7 / AE86 + 6 new cars + dedicated Cop cruisers
+  assert.equal(resolveGlbKeyForCar('rx7_yellow', 'racer'), 'rx7_yellow');
+  assert.equal(resolveGlbKeyForCar('ae86_panda', 'racer'), 'ae86_panda');
+  assert.equal(resolveGlbKeyForCar('grotti_cheetah', 'racer'), 'grotti_cheetah');
+  assert.equal(resolveGlbKeyForCar('jdm_sport_99', 'racer'), 'jdm_sport_99');
+  assert.equal(resolveGlbKeyForCar('kiri_94_racemod', 'racer'), 'kiri_94_racemod');
+  assert.equal(resolveGlbKeyForCar('low_poly_car', 'racer'), 'low_poly_car');
+  assert.equal(resolveGlbKeyForCar('nfr_90', 'racer'), 'nfr_90');
+  assert.equal(resolveGlbKeyForCar('thunderbolt_96', 'racer'), 'thunderbolt_96');
+  assert.equal(resolveGlbKeyForCar('r32_blue', 'cop'), 'cop_gallo_99');
+  assert.equal(resolveGlbKeyForCar('thunderbolt_96', 'cop', 'cop_beta'), 'cop_thunderbolt_96');
+  const copVariantSet = new Set([
+    resolveGlbKeyForCar('r32_blue', 'cop', 'id_0'),
+    resolveGlbKeyForCar('r32_blue', 'cop', 'id_1'),
+    resolveGlbKeyForCar('r32_blue', 'cop', 'id_2'),
+    resolveGlbKeyForCar('r32_blue', 'cop', 'id_3'),
+  ]);
+  assert.ok(copVariantSet.has('cop_gallo_99') && copVariantSet.has('cop_thunderbolt_96'));
+
+  // MPH conversion and Orbis Speed Trap banner unit check
+  assert.equal(kmhToMph(160.9344), 100);
+  assert.ok(Math.abs(kmToMiles(10) - 6.2137) < 0.005);
+
+  const player = createInitialPlayerState();
+  player.speedKmh = 240;
+  player.z = SCORING_CONSTANTS.SPEED_TRAP_INTERVAL_M + 2;
+  const scoring = createInitialScoringState(0);
+  const trapRes = evaluateTrafficScoring(player, [], scoring, 1 / 60, 5.0, false);
+  assert.equal(trapRes.speedTrapFlash, true);
+  assert.match(scoring.activeBannerTitle, /MPH$/);
+  assert.doesNotMatch(scoring.activeBannerTitle, /KM\/H/);
+  assert.match(trapRes.events[0].label, /MPH/);
+});
+
+test('crash calibration scales with speed, boost, and vehicle mass without flinging heavy trucks or triggering hazards on light taps', () => {
+  const rand = makeSeededRand(6060);
+
+  // 1) Light low-closing bump does NOT fling NPC or flash hazard lights
+  const lightTraffic = createTrafficState();
+  const lightSedan = spawnNpcAt(lightTraffic, 2, 100, 'sedan', rand);
+  lightSedan.x = 0;
+  lightSedan.speedKmh = 95;
+  const lightPlayer = createInitialPlayerState();
+  lightPlayer.x = 0.25;
+  lightPlayer.z = lightSedan.z - ((PLAYER_DIMENSIONS.length + NPC_DIMENSIONS.sedan.length) * 0.5 - 0.15);
+  lightPlayer.speedKmh = 110; // only 15 km/h closing speed, no boost
+  lightPlayer.isBoosting = false;
+  resolveSolidCollisions(lightPlayer, lightTraffic.npcs, 'shuto_c1', false);
+  assert.ok(Math.abs(lightSedan.crashVx ?? 0) < 2.2, `Light tap should produce mild lateral nudge, got ${lightSedan.crashVx}`);
+  assert.equal(lightSedan.crashHazardTimer ?? 0, 0, 'Light tap must NOT activate crash hazards');
+
+  // 2) Heavy semi truck resists light sports car impulse far more than kei car under identical boosted slam
+  const massTraffic = createTrafficState();
+  const kei = spawnNpcAt(massTraffic, 1, 200, 'kei_car', rand);
+  kei.x = laneToX(1);
+  kei.speedKmh = 80;
+  const keiPlayer = createInitialPlayerState();
+  keiPlayer.x = kei.x + 0.4;
+  keiPlayer.z = kei.z - ((PLAYER_DIMENSIONS.length + NPC_DIMENSIONS.kei_car.length) * 0.5 - 0.3);
+  keiPlayer.speedKmh = 265;
+  keiPlayer.isBoosting = true;
+  resolveSolidCollisions(keiPlayer, [kei], 'shuto_c1', false);
+
+  const semi = spawnNpcAt(massTraffic, 3, 200, 'semi_truck', rand);
+  semi.x = laneToX(3);
+  semi.speedKmh = 80;
+  const semiPlayer = createInitialPlayerState();
+  semiPlayer.x = semi.x + 0.4;
+  semiPlayer.z = semi.z - ((PLAYER_DIMENSIONS.length + NPC_DIMENSIONS.semi_truck.length) * 0.5 - 0.3);
+  semiPlayer.speedKmh = 265;
+  semiPlayer.isBoosting = true;
+  resolveSolidCollisions(semiPlayer, [semi], 'shuto_c1', false);
+
+  assert.ok(getNpcMass('semi_truck') > getNpcMass('kei_car') * 10);
+  assert.ok(
+    Math.abs(kei.crashVx ?? 0) > Math.abs(semi.crashVx ?? 0) * 3.0,
+    `Semi truck must resist lateral fling vs kei car (kei=${kei.crashVx}, semi=${semi.crashVx})`
+  );
+  assert.ok(
+    (kei.crashHazardTimer ?? 0) > 1.0,
+    'High-speed boosted crash into kei car should trigger crash hazards'
+  );
+});
+
+test('stepNpcChainCollisions blocks NPC-vs-NPC phasing, clamps rotated wall bounds, and triggers secondary chain crashes', () => {
+  const rand = makeSeededRand(3030);
+  const traffic = createTrafficState();
+
+  const striker = spawnNpcAt(traffic, 2, 300, 'coupe', rand);
+  striker.x = laneToX(2);
+  striker.speedKmh = 135;
+  striker.crashVx = 11.5;
+  striker.crashYawVel = 3.2;
+  striker.crashSpinTimer = 1.4;
+
+  const bystander = spawnNpcAt(traffic, 3, 300.5, 'sedan', rand);
+  bystander.x = laneToX(2) + 1.1; // overlapping striker horizontally and longitudinally
+  bystander.speedKmh = 80;
+
+  const chains = stepNpcChainCollisions(traffic.npcs, 'shuto_c1');
+  assert.ok(chains >= 1, 'High-energy flying NPC must trigger secondary chain crash');
+  assert.ok((bystander.crashSpinTimer ?? 0) > 0.3, 'Bystander NPC struck hard must enter spin-out');
+  assert.ok(Math.abs(bystander.crashVx ?? 0) > 1.5, 'Bystander must receive momentum kick');
+
+  // Verify zero residual bounding-box overlap after separation
+  const extA = getRotatedNpcExtents(NPC_DIMENSIONS[striker.type], striker.yaw);
+  const extB = getRotatedNpcExtents(NPC_DIMENSIONS[bystander.type], bystander.yaw);
+  const overlapX = extA.halfW + extB.halfW - Math.abs(striker.x - bystander.x);
+  const overlapZ = extA.halfL + extB.halfL - Math.abs(striker.z - bystander.z);
+  assert.ok(
+    overlapX <= 0.01 || overlapZ <= 0.01,
+    `Chain collision solver must eliminate NPC-vs-NPC phasing (overlapX=${overlapX.toFixed(3)}, overlapZ=${overlapZ.toFixed(3)})`
+  );
+
+  // Verify spinning car at road edge keeps rotated extents inside guardrails
+  striker.yaw = Math.PI * 0.48; // ~90 deg sideways!
+  striker.x = 20; // push past right edge
+  striker.crashVx = 8;
+  striker.crashSpinTimer = 1.0;
+  stepTrafficAI(traffic, striker.z, 'light', 1 / 30, rand, 180, 0, false, { mapId: 'shuto_c1' });
+  const bounds = getRoadBoundsAtZ(striker.z, 'shuto_c1');
+  const rotExt = getRotatedNpcExtents(NPC_DIMENSIONS[striker.type], striker.yaw);
+  assert.ok(
+    striker.x + rotExt.halfW <= bounds.rightEdgeX + 0.05,
+    `Rotated spinning NPC must stay inside right wall (x+halfW=${(striker.x + rotExt.halfW).toFixed(2)}, edge=${bounds.rightEdgeX.toFixed(2)})`
+  );
+});
+
+test('buildRoomInviteUrl prefers public origin over localhost and encodes room codes', () => {
+  assert.equal(
+    buildRoomInviteUrl('SHU-4821', 'https://tokyo-drift.trycloudflare.com/'),
+    'https://tokyo-drift.trycloudflare.com/?room=SHU-4821'
+  );
+  assert.equal(
+    buildRoomInviteUrl('SHU-9999', 'http://localhost:3000'),
+    '/?room=SHU-9999'
+  );
+});
+
+test('starting line countdown hold pins speed at 0 km/h while revving RPM, then launches when released', () => {
+  const player = createInitialPlayerState();
+  player.speedKmh = 0;
+
+  for (let i = 0; i < 45; i++) {
+    stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: false, right: false, boost: true },
+      1 / 60,
+      i / 60,
+      false,
+      { startHoldFrozen: true }
+    );
+  }
+  assert.equal(player.speedKmh, 0, 'Starting line hold must keep car pinned at 0 km/h');
+  assert.equal(player.gear, 1, 'Starting line hold must keep car in 1st gear');
+  assert.ok(player.rpm > 3.5, `Holding throttle on starting line should rev RPM (got ${player.rpm})`);
+  assert.equal(player.isBoosting, false, 'Boost must stay disabled during countdown hold');
+
+  for (let i = 0; i < 60; i++) {
+    stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: false, right: false, boost: false },
+      1 / 60,
+      1 + i / 60,
+      false,
+      { startHoldFrozen: false }
+    );
+  }
+  assert.ok(player.speedKmh > 40, `Releasing countdown hold should launch forward (got ${player.speedKmh})`);
+});
+
+test('physics speed and distance are independent of FPS (30 vs 60 vs 165 FPS)', () => {
+  const simulateOneSecond = (fps: number) => {
+    const p = createInitialPlayerState();
+    p.speedKmh = 120;
+    const dt = 1 / fps;
+    let t = 0;
+    for (let i = 0; i < fps; i++) {
+      t += dt;
+      stepPlayerPhysics(
+        p,
+        { throttle: true, brake: false, left: false, right: false, boost: false },
+        dt,
+        t,
+        false
+      );
+    }
+    return { speedKmh: p.speedKmh, z: p.z };
+  };
+
+  const r30 = simulateOneSecond(30);
+  const r60 = simulateOneSecond(60);
+  const r165 = simulateOneSecond(165);
+
+  assert.ok(
+    Math.abs(r165.speedKmh - r60.speedKmh) < 2.0 && Math.abs(r30.speedKmh - r60.speedKmh) < 2.0,
+    `Final speed must match across 30/60/165 FPS (30=${r30.speedKmh.toFixed(2)}, 60=${r60.speedKmh.toFixed(2)}, 165=${r165.speedKmh.toFixed(2)})`
+  );
+  assert.ok(
+    Math.abs(r165.z - r60.z) < 0.6 && Math.abs(r30.z - r60.z) < 0.8,
+    `Distance traveled in 1s must match across 30/60/165 FPS (30=${r30.z.toFixed(2)}, 60=${r60.z.toFixed(2)}, 165=${r165.z.toFixed(2)})`
+  );
+});
+
+

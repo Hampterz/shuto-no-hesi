@@ -1,0 +1,322 @@
+import React, { useState } from 'react';
+import { Check, Crown, Globe, Link2, Play, Sliders, Users, Wifi, Wrench } from 'lucide-react';
+import {
+  GAME_MODES,
+  MAP_PRESETS,
+  PLAYER_CAR_PRESETS,
+  PlayerCarCustomization,
+  RoomSettings,
+} from '../game/types';
+
+interface TitleScreenProps {
+  playerName: string;
+  onPlayerNameChange: (name: string) => void;
+  roomCode: string;
+  customization: PlayerCarCustomization;
+  settings: RoomSettings;
+  bestScore: number;
+  wsConnected: boolean;
+  connectedCount: number;
+  publicOrigin?: string;
+  tunnelStarting?: boolean;
+  onStartOnlineTunnel?: () => void;
+  onOpenCreateLobby: () => void;
+  onOpenJoinLobby: () => void;
+  onOpenSoloSetup: () => void;
+  onOpenGarage: () => void;
+  onStartSolo: () => void;
+}
+
+export const TitleScreen: React.FC<TitleScreenProps> = ({
+  playerName,
+  onPlayerNameChange,
+  roomCode,
+  customization,
+  settings,
+  bestScore,
+  wsConnected,
+  connectedCount,
+  publicOrigin = '',
+  tunnelStarting = false,
+  onStartOnlineTunnel,
+  onOpenCreateLobby,
+  onOpenJoinLobby,
+  onOpenSoloSetup,
+  onOpenGarage,
+  onStartSolo,
+}) => {
+  const [copiedHomeLink, setCopiedHomeLink] = useState(false);
+  const preset = PLAYER_CAR_PRESETS[customization.model] ?? PLAYER_CAR_PRESETS.rx7_yellow;
+  const modeMeta = GAME_MODES[settings.gameMode] ?? GAME_MODES.endless;
+  const mapMeta = MAP_PRESETS[settings.mapId] ?? MAP_PRESETS.shuto_c1;
+
+  const isLocalHostOrigin =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1' ||
+      /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(window.location.hostname));
+
+  const shareHomeUrl =
+    publicOrigin &&
+    !publicOrigin.includes('localhost') &&
+    !publicOrigin.includes('127.0.0.1')
+      ? publicOrigin.replace(/\/+$/, '') + '/'
+      : !isLocalHostOrigin && typeof window !== 'undefined'
+        ? `${window.location.origin}/`
+        : '';
+
+  return (
+    <div className="absolute inset-0 z-30 flex items-center justify-start p-4 sm:p-7 md:p-10 pointer-events-none">
+      {/* Subtle left-side scrim so live 3D Shuto highway & customized JDM car shine on the right */}
+      <div
+        className="absolute inset-0 pointer-events-none"
+        style={{
+          background:
+            'linear-gradient(90deg, rgba(6,10,20,0.88) 0%, rgba(6,10,20,0.52) 42%, rgba(6,10,20,0.08) 76%, rgba(6,10,20,0.0) 100%)',
+        }}
+      />
+
+      <div className="relative z-10 w-full max-w-[420px] pointer-events-auto flex flex-col gap-3.5">
+        {/* Arcade Title Lockup */}
+        <div>
+          <div className="inline-flex items-center gap-2 px-2.5 py-1 bg-[#0a0f1c]/90 border border-[#2c3b5c] mb-2">
+            <Wifi
+              className={`w-3.5 h-3.5 ${wsConnected ? 'text-emerald-400' : 'text-amber-400'}`}
+            />
+            <span className="font-pixel text-[7.5px] tracking-widest text-cyan-300">
+              {wsConnected
+                ? `ONLINE & LAN READY · ${connectedCount} ON EXPRESSWAY`
+                : 'SHUTO EXPRESSWAY // ONLINE & LAN EDITION'}
+            </span>
+          </div>
+
+          <h1
+            className="font-pixel text-[26px] sm:text-[32px] leading-[1.12] tracking-wider text-white"
+            style={{
+              textShadow: '0 4px 0 #1e3a8a, 0 0 24px rgba(56,189,248,0.45)',
+            }}
+          >
+            SHUTO
+            <span className="block text-[#38bdf8]">NO HESI</span>
+          </h1>
+          <p className="font-retro text-[17px] text-slate-300 mt-1 tracking-wide">
+            MIDNIGHT TOKYO TRAFFIC WEAVING · ONLINE INVITE LINKS &amp; SERIES 7 MODES
+          </p>
+        </div>
+
+        {/* Driver Profile & Current Build Card */}
+        <div className="pixel-panel p-3.5 space-y-3 bg-[#0a0f1c]/92">
+          {/* Driver Tag */}
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label
+                htmlFor="driver-name-input"
+                className="font-pixel text-[7.5px] text-slate-400 tracking-widest"
+              >
+                DRIVER TAG
+              </label>
+              {bestScore > 0 && (
+                <span className="font-pixel text-[7px] text-[#fde047]">
+                  BEST {bestScore.toLocaleString()}
+                </span>
+              )}
+            </div>
+            <input
+              id="driver-name-input"
+              type="text"
+              maxLength={14}
+              value={playerName}
+              onChange={(e) =>
+                onPlayerNameChange(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))
+              }
+              className="w-full bg-[#060912] border-2 border-[#2a3858] focus:border-[#38bdf8] px-2.5 py-2 font-pixel text-[10px] text-[#fde047] outline-none tracking-wider"
+              placeholder="NIGHT_RUNNER"
+            />
+          </div>
+
+          {/* Active Customized Build Preview Strip */}
+          <div className="bg-[#070b15] border border-[#24324d] p-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className="w-9 h-9 border-2 border-white/30 shrink-0 relative"
+                style={{ backgroundColor: customization.paintHex }}
+              >
+                {customization.underglowHex !== 'none' && (
+                  <span
+                    className="absolute inset-x-0 bottom-0 h-1.5"
+                    style={{ backgroundColor: customization.underglowHex }}
+                  />
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="font-pixel text-[8.5px] text-white truncate">
+                  {preset.name}
+                </div>
+                <div className="font-retro text-[13.5px] text-slate-400 truncate">
+                  {customization.drivetrain} · {customization.livery.toUpperCase()} ·{' '}
+                  {customization.spoiler.toUpperCase()}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenGarage}
+              className="pixel-btn px-2.5 py-2 font-pixel text-[7.5px] text-cyan-200 hover:text-white flex items-center gap-1.5 shrink-0"
+              data-testid="open-garage-btn"
+            >
+              <Wrench className="w-3.5 h-3.5 text-[#38bdf8]" />
+              GARAGE
+            </button>
+          </div>
+
+          {/* Local Wi-Fi Multiplayer Primary Buttons: CREATE LOBBY & JOIN LOBBY */}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onOpenCreateLobby}
+              className="pixel-btn py-3 px-2.5 bg-[#122645] border-[#38bdf8] hover:bg-[#183561] text-white flex flex-col items-center justify-center gap-1"
+              data-testid="create-lobby-btn"
+            >
+              <div className="flex items-center gap-1.5">
+                <Crown className="w-3.5 h-3.5 text-[#fde047]" />
+                <span className="font-pixel text-[8.5px]">CREATE LOBBY</span>
+              </div>
+              <span className="font-retro text-[13px] text-cyan-200 leading-none">
+                ONLINE LINK &amp; ADMIN
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenJoinLobby}
+              className="pixel-btn py-3 px-2.5 bg-[#191433] border-[#a855f7] hover:bg-[#261e4d] text-white flex flex-col items-center justify-center gap-1"
+              data-testid="join-lobby-btn"
+            >
+              <div className="flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-[#c084fc]" />
+                <span className="font-pixel text-[8.5px]">JOIN LOBBY</span>
+              </div>
+              <span className="font-retro text-[13px] text-purple-200 leading-none">
+                CODE / INVITE / SCAN
+              </span>
+            </button>
+          </div>
+
+          {/* Primary Solo Launch + Full Solo Setup Button */}
+          <div className="grid grid-cols-12 gap-2">
+            <button
+              type="button"
+              onClick={onStartSolo}
+              data-start="true"
+              className="col-span-8 pixel-btn pixel-btn-primary py-3.5 px-2.5 font-pixel text-[9.5px] tracking-wider text-white flex items-center justify-center gap-2"
+            >
+              <Play className="w-4 h-4 fill-current shrink-0" />
+              <span className="truncate">PLAY SOLO · {modeMeta.shortLabel}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSoloSetup}
+              className="col-span-4 pixel-btn py-3.5 px-2 bg-[#112430] border-emerald-400/80 hover:bg-[#163344] text-emerald-200 flex flex-col items-center justify-center gap-0.5"
+              data-testid="solo-setup-btn"
+            >
+              <Sliders className="w-3.5 h-3.5 text-emerald-300" />
+              <span className="font-pixel text-[6.5px]">SOLO SETUP</span>
+            </button>
+          </div>
+
+          {/* Online Share Link Bar right on Homescreen (friends land on Homescreen, customize car, then Join!) */}
+          <div className="bg-[#070d19] border border-[#243757] p-2.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-pixel text-[6.5px] text-emerald-300 flex items-center gap-1.5 tracking-widest">
+                <Globe className="w-3 h-3" />
+                SHARE ONLINE GAME LINK
+              </span>
+              <span className="font-retro text-[12px] text-slate-400">
+                FRIEND CUSTOMIZES CAR &amp; JOINS
+              </span>
+            </div>
+            {shareHomeUrl ? (
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className="font-retro text-[14px] text-white truncate"
+                  data-testid="home-share-url"
+                >
+                  {shareHomeUrl}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(shareHomeUrl).catch(() => {});
+                    setCopiedHomeLink(true);
+                    window.setTimeout(() => setCopiedHomeLink(false), 1600);
+                  }}
+                  className="pixel-btn px-2.5 py-1 border-emerald-400 bg-[#0d2b20] font-pixel text-[6.5px] text-emerald-200 shrink-0 flex items-center gap-1"
+                  data-testid="home-copy-link"
+                >
+                  {copiedHomeLink ? <Check className="w-3 h-3" /> : <Link2 className="w-3 h-3" />}
+                  {copiedHomeLink ? 'COPIED!' : 'COPY LINK'}
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-retro text-[13.5px] text-slate-300 truncate">
+                  {tunnelStarting ? 'Generating public link...' : 'Get a public link for friends off Wi-Fi'}
+                </span>
+                {onStartOnlineTunnel && (
+                  <button
+                    type="button"
+                    disabled={tunnelStarting}
+                    onClick={onStartOnlineTunnel}
+                    className="pixel-btn px-2.5 py-1 border-emerald-400 bg-[#0d2b20] font-pixel text-[6.5px] text-emerald-200 shrink-0 flex items-center gap-1 disabled:opacity-60"
+                    data-testid="home-get-link-btn"
+                  >
+                    <Globe className="w-3 h-3" />
+                    {tunnelStarting ? 'LOADING...' : 'GET LINK'}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Compact Current Map / Room Summary */}
+          <div className="flex items-center justify-between text-[13px] font-retro text-slate-400 pt-0.5">
+            <span>
+              MAP: <strong className="text-slate-200">{mapMeta.shortLabel}</strong>
+            </span>
+            <span>
+              ONCOMING:{' '}
+              <strong className={settings.oncomingTraffic ? 'text-amber-300' : 'text-slate-400'}>
+                {settings.oncomingTraffic ? 'ON 2.2X' : 'OFF'}
+              </strong>
+            </span>
+            <span>
+              ROOM: <strong className="text-cyan-300">{roomCode}</strong>
+            </span>
+          </div>
+        </div>
+
+        {/* Crisp Keybind Legend */}
+        <div className="pixel-panel px-3 py-2 bg-[#0a0f1c]/82 font-retro text-[13.5px] text-slate-300 flex flex-wrap gap-x-3 gap-y-0.5">
+          <span>
+            <strong className="text-cyan-300">WASD</strong> DRIVE
+          </span>
+          <span>
+            <strong className="text-rose-300">SPACE</strong> HANDBRAKE
+          </span>
+          <span>
+            <strong className="text-amber-300">SHIFT</strong> NOS
+          </span>
+          <span>
+            <strong className="text-emerald-300">C</strong> COCKPIT
+          </span>
+          <span>
+            <strong className="text-sky-300">F</strong> BEAMS
+          </span>
+          <span>
+            <strong className="text-purple-300">G/B/K</strong> EXTRA
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};

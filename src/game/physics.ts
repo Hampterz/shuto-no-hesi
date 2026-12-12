@@ -1,0 +1,1281 @@
+import { getRoadBoundsAtZ } from './roadLayout';
+import { computeCarPerformance } from './tuning';
+import {
+  CarTuningConfig,
+  DrivetrainMode,
+  FlowTier,
+  HIGHWAY_CONFIG,
+  MapId,
+  NPC_DIMENSIONS,
+  NpcVehicle,
+  PLAYER_DIMENSIONS,
+  PhysicsTier,
+  PlayerCarModel,
+  PlayerInput,
+  PlayerPhysicsState,
+  RemoteRacerState,
+  laneToX,
+  xToLane,
+} from './types';
+
+export interface GearSpec {
+  gear: number;
+  minKmh: number;
+  maxKmh: number;
+  accel: number; // km/h per second base acceleration
+}
+
+export const GEAR_TABLE: GearSpec[] = [
+  { gear: 1, minKmh: 0, maxKmh: 72, accel: 68 },
+  { gear: 2, minKmh: 58, maxKmh: 122, accel: 54 },
+  { gear: 3, minKmh: 108, maxKmh: 172, accel: 42 },
+  { gear: 4, minKmh: 158, maxKmh: 218, accel: 31 },
+  { gear: 5, minKmh: 204, maxKmh: 262, accel: 22 },
+  { gear: 6, minKmh: 248, maxKmh: 346, accel: 16 },
+];
+
+export const PHYSICS_CONSTANTS = {
+  START_SPEED_KMH: 182,
+  MIN_CRUISE_KMH: 95,
+  BASE_TOP_SPEED_KMH: 264,
+  BOOST_TOP_SPEED_KMH: 316,
+  DRAFT_SPEED_BONUS_KMH: 14,
+  BOOST_ACCEL_BONUS: 46,
+  BRAKE_DECEL: 118,
+  COAST_DECEL: 14,
+  STEER_MAX_VX: 14.8,
+  STEER_RESPONSE: 12.8,
+  NOS_DRAIN_PER_SEC: 26,
+  NOS_PASSIVE_REGEN: 1.8,
+  MIN_NOS_TO_ACTIVATE: 8,
+  FLOW_MIN_SPEED_KMH: 170,
+  FLOW_TIER_1_SEC: 8,
+  FLOW_TIER_2_SEC: 18,
+  FLOW_TIER_3_SEC: 30,
+} as const;
+
+export function createInitialPlayerState(): PlayerPhysicsState {
+  return {
+    x: 0,
+    z: 0,
+    vx: 0,
+    speedKmh: PHYSICS_CONSTANTS.START_SPEED_KMH,
+    steerInput: 0,
+    headingAngle: 0,
+    yaw: 0,
+    bodyRoll: 0,
+    tireSlip: 0,
+    isHandbraking: false,
+    handbrakeHoldSec: 0,
+    rearGripLoss: 0,
+    gear: 4,
+    rpm: 6.2,
+    nos: 55,
+    maxNos: 100,
+    isBoosting: false,
+    isBraking: false,
+    hazardsOn: false,
+    highBeamsOn: false,
+    sirenOn: false,
+    passiveMode: false,
+    isDrafting: false,
+    cleanStreakSec: 0,
+    flowTier: 0,
+    flowProgress: 0,
+    shoulderCheeseSec: 0,
+    shoulderPenaltyCooldown: 0,
+    isOnShoulder: false,
+    isOncomingLane: false,
+    isOnMedian: false,
+    proximityCount: 0,
+    proximityMult: 1.0,
+    currentLane: 2,
+    lastLaneChangeTime: -10,
+    lastLaneChangeDir: 0,
+    swerveChain: 0,
+    hitCooldown: 0,
+    ramCooldown: 0,
+    scrapeSparks: 0,
+    exhaustPopTimer: 0,
+    distanceKm: 0,
+    topSpeedKmh: PHYSICS_CONSTANTS.START_SPEED_KMH,
+  };
+}
+
+export function computeFlowTier(cleanStreakSec: number): {
+  tier: FlowTier;
+  progress: number;
+  maxNos: number;
+  nosRegenPerSec: number;
+  topSpeedBonusKmh: number;
+} {
+  if (cleanStreakSec >= PHYSICS_CONSTANTS.FLOW_TIER_3_SEC) {
+    return {
+      tier: 3,
+      progress: 1,
+      maxNos: 150,
+      nosRegenPerSec: 6.2,
+      topSpeedBonusKmh: 20,
+    };
+  }
+  if (cleanStreakSec >= PHYSICS_CONSTANTS.FLOW_TIER_2_SEC) {
+    return {
+      tier: 2,
+      progress:
+        (cleanStreakSec - PHYSICS_CONSTANTS.FLOW_TIER_2_SEC) /
+        (PHYSICS_CONSTANTS.FLOW_TIER_3_SEC - PHYSICS_CONSTANTS.FLOW_TIER_2_SEC),
+      maxNos: 130,
+      nosRegenPerSec: 4.6,
+      topSpeedBonusKmh: 10,
+    };
+  }
+  if (cleanStreakSec >= PHYSICS_CONSTANTS.FLOW_TIER_1_SEC) {
+    return {
+      tier: 1,
+      progress:
+        (cleanStreakSec - PHYSICS_CONSTANTS.FLOW_TIER_1_SEC) /
+        (PHYSICS_CONSTANTS.FLOW_TIER_2_SEC - PHYSICS_CONSTANTS.FLOW_TIER_1_SEC),
+      maxNos: 115,
+      nosRegenPerSec: 3.4,
+      topSpeedBonusKmh: 5,
+    };
+  }
+  return {
+    tier: 0,
+    progress: Math.max(0, cleanStreakSec / PHYSICS_CONSTANTS.FLOW_TIER_1_SEC),
+    maxNos: 100,
+    nosRegenPerSec: PHYSICS_CONSTANTS.NOS_PASSIVE_REGEN,
+    topSpeedBonusKmh: 0,
+  };
+}
+
+export function computeGearAndRpm(
+  speedKmh: number,
+  isBoosting: boolean
+): { gear: number; rpm: number } {
+  let chosen = GEAR_TABLE[0];
+  for (let i = 0; i < GEAR_TABLE.length; i++) {
+    const g = GEAR_TABLE[i];
+    if (speedKmh >= g.minKmh || i === 0) {
+      chosen = g;
+    }
+  }
+  const span = Math.max(1, chosen.maxKmh - chosen.minKmh);
+  const ratio = Math.max(0, Math.min(1.12, (speedKmh - chosen.minKmh) / span));
+  const baseRpm = chosen.gear === 1 ? 1.4 + ratio * 7.2 : 3.4 + ratio * 5.2;
+  const boostBump = isBoosting ? 0.45 : 0;
+  const rpm = Math.max(1.2, Math.min(9.4, baseRpm + boostBump));
+  return { gear: chosen.gear, rpm };
+}
+
+export interface PhysicsStepResult {
+  shiftedUp: boolean;
+  hitGuardrail: boolean;
+  laneChanged: boolean;
+  laneChangeDir: number;
+  flowTierUp: FlowTier | 0;
+}
+
+export interface PhysicsStepOptions {
+  physicsTier?: PhysicsTier;
+  drivetrain?: DrivetrainMode;
+  mapId?: MapId;
+  antiCheeseShoulder?: boolean;
+  oncomingTraffic?: boolean;
+  carModel?: PlayerCarModel;
+  tuning?: CarTuningConfig;
+  forceStock?: boolean;
+  copSpeedBonusKmh?: number;
+  copNosBonusMult?: number;
+  headstartFrozen?: boolean;
+  startHoldFrozen?: boolean;
+}
+
+export function stepPlayerPhysics(
+  state: PlayerPhysicsState,
+  input: PlayerInput,
+  dt: number,
+  elapsedSec: number,
+  autoCruise: boolean = true,
+  options?: PhysicsStepOptions
+): PhysicsStepResult {
+  const clampedDt = Math.min(Math.max(dt, 0), 0.05);
+  const physicsTier: PhysicsTier = options?.physicsTier ?? 'tuned';
+  const drivetrain: DrivetrainMode = options?.drivetrain ?? 'AWD';
+  const mapId: MapId = options?.mapId ?? 'shuto_c1';
+  const antiCheese = options?.antiCheeseShoulder ?? true;
+  const oncomingEnabled = Boolean(options?.oncomingTraffic);
+  const carModel: PlayerCarModel = options?.carModel ?? 'r32_blue';
+  const forceStock = Boolean(options?.forceStock);
+  const copSpeedBonus = options?.copSpeedBonusKmh ?? 0;
+  const copNosBonusMult = options?.copNosBonusMult ?? 1.0;
+
+  const perf = computeCarPerformance(carModel, options?.tuning, drivetrain, forceStock);
+
+  const prevGear = state.gear;
+  const prevLane = state.currentLane;
+  const prevFlowTier = state.flowTier;
+
+  state.hitCooldown = Math.max(0, state.hitCooldown - clampedDt);
+  state.ramCooldown = Math.max(0, state.ramCooldown - clampedDt);
+  state.scrapeSparks = Math.max(0, state.scrapeSparks - clampedDt * 2.5);
+  state.exhaustPopTimer = Math.max(0, state.exhaustPopTimer - clampedDt);
+  state.highBeamsOn = Boolean(input.highBeams);
+
+  // Starting-line 3-2-1-GO hold OR C&R PvP Player Cop staging hold — rev engine at launch line!
+  if (options?.headstartFrozen || options?.startHoldFrozen) {
+    state.speedKmh = Math.max(0, state.speedKmh - 140 * clampedDt);
+    state.vx *= 0.85;
+    state.steerInput *= 0.85;
+    state.headingAngle *= 0.85;
+    state.yaw *= 0.85;
+    state.bodyRoll *= 0.85;
+    state.tireSlip = 0;
+    state.isHandbraking = false;
+    state.handbrakeHoldSec = 0;
+    state.rearGripLoss = 0;
+    state.isBoosting = false;
+    state.isBraking = true;
+    state.gear = 1;
+    state.rpm = input.throttle ? 5.8 + Math.sin(elapsedSec * 22) * 0.65 : 2.1;
+    state.nos = Math.min(state.maxNos, state.nos + 8 * clampedDt);
+    return {
+      shiftedUp: false,
+      hitGuardrail: false,
+      laneChanged: false,
+      laneChangeDir: 0,
+      flowTierUp: 0,
+    };
+  }
+
+  // Clean-Driving Streak ("SHUTO FLOW / OVERDRIVE") builds at >=170 km/h with zero hits!
+  if (state.speedKmh >= PHYSICS_CONSTANTS.FLOW_MIN_SPEED_KMH && state.hitCooldown <= 0) {
+    const speedRate = state.speedKmh >= 225 ? 1.35 : 1.0;
+    state.cleanStreakSec += clampedDt * speedRate;
+  } else if (state.speedKmh < 140) {
+    state.cleanStreakSec = Math.max(0, state.cleanStreakSec - clampedDt * 1.5);
+  }
+
+  const flowInfo = computeFlowTier(state.cleanStreakSec);
+  state.flowTier = flowInfo.tier;
+  state.flowProgress = flowInfo.progress;
+  state.maxNos = flowInfo.maxNos;
+  const flowTierUp: FlowTier | 0 = flowInfo.tier > prevFlowTier ? flowInfo.tier : 0;
+  if (flowTierUp > 0) {
+    state.nos = Math.min(state.maxNos, state.nos + 22);
+    state.exhaustPopTimer = 0.28;
+  }
+
+  // Nitro boost state (disabled while braking or pulling handbrake)
+  const handbrake = Boolean(input.handbrake);
+  const wantsBoost = input.boost && !input.brake && !handbrake;
+  if (wantsBoost && (state.isBoosting ? state.nos > 0.5 : state.nos >= PHYSICS_CONSTANTS.MIN_NOS_TO_ACTIVATE)) {
+    state.isBoosting = true;
+    state.nos = Math.max(0, state.nos - PHYSICS_CONSTANTS.NOS_DRAIN_PER_SEC * clampedDt);
+  } else {
+    state.isBoosting = false;
+    state.nos = Math.min(
+      state.maxNos,
+      state.nos + flowInfo.nosRegenPerSec * perf.nosGainMult * copNosBonusMult * clampedDt
+    );
+  }
+
+  // Physics Tier + Balanced Tuning Performance Curves
+  const tierSpeedMod = physicsTier === 'spec' ? -10 : physicsTier === 'realistic' ? 8 : 0;
+  const tierAccelMult = physicsTier === 'spec' ? 0.92 : physicsTier === 'realistic' ? 1.06 : 1.0;
+  const tierSteerMult = physicsTier === 'realistic' ? 0.88 : physicsTier === 'spec' ? 1.04 : 1.0;
+
+  const { gear } = computeGearAndRpm(state.speedKmh, state.isBoosting);
+  const gearSpec = GEAR_TABLE[Math.min(GEAR_TABLE.length - 1, gear - 1)];
+  const draftBonus = state.isDrafting ? PHYSICS_CONSTANTS.DRAFT_SPEED_BONUS_KMH : 0;
+  const flowSpeedBonus = state.isBoosting ? flowInfo.topSpeedBonusKmh : flowInfo.topSpeedBonusKmh * 0.45;
+  const baseCap = state.isBoosting ? perf.boostTopSpeedKmh : perf.effectiveTopSpeedKmh;
+  const topSpeed = Math.min(
+    364,
+    baseCap + draftBonus + flowSpeedBonus + tierSpeedMod + copSpeedBonus
+  );
+
+  state.isBraking = input.brake || handbrake;
+  state.isHandbraking = handbrake;
+
+  // Handbrake + Hard-Brake & Low-Grip Tire Slip / Oversteer Loss-of-Grip Physics!
+  // Short handbrake pulls whip the car smoothly into tight diagonal gaps; holding Space too hard/long
+  // overheats & breaks rear traction (`rearGripLoss`), inducing wild fishtail slide & reduced control!
+  const rawSteer = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  const highSpeedFactor = Math.max(0, Math.min(1, (state.speedKmh - 110) / 155));
+
+  if (handbrake && state.speedKmh > 68) {
+    state.handbrakeHoldSec += clampedDt;
+    const steerLoad = 0.72 + Math.abs(state.steerInput) * 0.95;
+    const drivePenalty = drivetrain === 'RWD' ? 1.24 : 0.88;
+    const gripResistance = Math.max(0.65, Math.min(1.45, perf.gripLevel));
+    // First ~0.35s gives clean controllable drift kick; holding past ~0.55s ramps rear grip loss fast!
+    const overholdRamp =
+      state.handbrakeHoldSec > 0.45
+        ? 0.62 + (state.handbrakeHoldSec - 0.45) * 1.15
+        : 0.24;
+    const lossRate =
+      (overholdRamp * steerLoad * (0.45 + highSpeedFactor * 0.95) * drivePenalty) / gripResistance;
+    state.rearGripLoss = Math.min(1, state.rearGripLoss + lossRate * clampedDt);
+  } else {
+    state.handbrakeHoldSec = Math.max(0, state.handbrakeHoldSec - clampedDt * 2.4);
+    const recoverRate =
+      (0.72 + perf.gripLevel * 0.55) * (Math.abs(rawSteer) < 0.2 ? 1.22 : 0.85);
+    state.rearGripLoss = Math.max(0, state.rearGripLoss - recoverRate * clampedDt);
+  }
+
+  const brakeSlipTrigger =
+    input.brake && state.speedKmh > 130
+      ? (0.42 + Math.abs(state.steerInput) * 0.65) * highSpeedFactor * perf.slipSensitivity
+      : 0;
+  const handbrakeSlipTrigger =
+    handbrake && state.speedKmh > 68
+      ? Math.min(1, 0.34 + Math.abs(state.steerInput) * 0.32 + state.rearGripLoss * 0.62)
+      : state.rearGripLoss * 0.72;
+  const sharpWeaveSlip =
+    !input.brake && !handbrake && Math.abs(state.steerInput) > 0.72 && state.speedKmh > 225 && perf.gripLevel < 0.96
+      ? (0.96 - perf.gripLevel) * 0.9 * highSpeedFactor
+      : 0;
+  const targetSlip = Math.max(0, Math.min(1, Math.max(brakeSlipTrigger + sharpWeaveSlip, handbrakeSlipTrigger)));
+  const slipLerp = 1 - Math.exp(-(targetSlip > state.tireSlip ? 9.5 : 4.8) * clampedDt);
+  state.tireSlip += (targetSlip - state.tireSlip) * slipLerp;
+
+  // Slip & rear grip loss scrub speed and make braking less linear
+  const slipBrakePenalty = 1 - state.tireSlip * 0.24;
+
+  if (input.brake || handbrake) {
+    const baseDecel = input.brake && handbrake
+      ? PHYSICS_CONSTANTS.BRAKE_DECEL * 1.18
+      : handbrake
+        ? PHYSICS_CONSTANTS.BRAKE_DECEL * 0.78
+        : PHYSICS_CONSTANTS.BRAKE_DECEL;
+    const brakePower =
+      baseDecel *
+      perf.brakeMult *
+      slipBrakePenalty *
+      (physicsTier === 'realistic' ? 0.92 : 1.0);
+    state.speedKmh = Math.max(48, state.speedKmh - brakePower * clampedDt);
+  } else if (input.throttle || state.isBoosting) {
+    const slideDrag = state.rearGripLoss * 26;
+    const accel =
+      (gearSpec.accel +
+        (state.isBoosting ? PHYSICS_CONSTANTS.BOOST_ACCEL_BONUS : 0) +
+        (state.isDrafting ? 12 : 0) +
+        state.flowTier * 3) *
+      tierAccelMult *
+      perf.accelMult *
+      (1 - state.rearGripLoss * 0.38);
+    const headroom = Math.max(0.15, (topSpeed - state.speedKmh) / topSpeed);
+    state.speedKmh = Math.max(
+      48,
+      Math.min(topSpeed, state.speedKmh + (accel * (0.45 + headroom) - slideDrag) * clampedDt)
+    );
+  } else if (autoCruise) {
+    const cruiseTarget = 192 + (state.isDrafting ? 10 : 0) + state.flowTier * 4;
+    if (state.speedKmh < cruiseTarget) {
+      state.speedKmh = Math.min(cruiseTarget, state.speedKmh + 22 * (1 - state.rearGripLoss * 0.5) * clampedDt);
+    } else if (state.speedKmh > cruiseTarget) {
+      state.speedKmh = Math.max(cruiseTarget, state.speedKmh - (PHYSICS_CONSTANTS.COAST_DECEL + state.rearGripLoss * 28) * clampedDt);
+    }
+  } else {
+    state.speedKmh = Math.max(
+      PHYSICS_CONSTANTS.MIN_CRUISE_KMH,
+      state.speedKmh - (PHYSICS_CONSTANTS.COAST_DECEL + state.rearGripLoss * 24) * clampedDt
+    );
+  }
+
+  // Diagonal Heading Steering Dynamics — smoothly turns the car's nose into the weave direction!
+  // Losing rear grip reduces crisp steering bite while widening drift slip angle!
+  const gripSteerAuthority = Math.max(0.45, 1 - state.rearGripLoss * 0.46);
+  const steerRespMult = tierSteerMult * perf.handlingMult * gripSteerAuthority;
+  const steerLerp = 1 - Math.exp(-PHYSICS_CONSTANTS.STEER_RESPONSE * steerRespMult * clampedDt);
+  state.steerInput += (rawSteer - state.steerInput) * steerLerp;
+
+  // Target diagonal heading angle in radians (~14.5° normal, up to ~28° in controlled handbrake drift)
+  const handbrakeAngleBoost = handbrake ? 1.38 : 1.0 + state.rearGripLoss * 0.22;
+  const maxHeadingRad = 0.255 * Math.max(0.82, Math.min(1.18, perf.handlingMult)) * handbrakeAngleBoost;
+  // Zero right-bias: when driving straight (steerInput === 0 & vx === 0), slideDir is strictly 0!
+  const slideDir = Math.sign(state.steerInput || state.vx || 0);
+  const slipOvershoot =
+    state.tireSlip > 0.14 && slideDir !== 0
+      ? slideDir * (state.tireSlip * 0.11 + state.rearGripLoss * 0.16)
+      : 0;
+  const targetHeading = state.steerInput * maxHeadingRad + slipOvershoot;
+  const headingLerp = 1 - Math.exp(-(9.5 + perf.gripLevel * 4.2) * (1 - state.rearGripLoss * 0.42) * clampedDt);
+  state.headingAngle += (targetHeading - state.headingAngle) * headingLerp;
+  if (rawSteer === 0 && Math.abs(state.headingAngle) < 0.0018 && state.rearGripLoss < 0.05) {
+    state.headingAngle = 0;
+  }
+
+  // Lateral velocity driven cleanly by forward speed * sin(headingAngle) blended with crisp arcade agility
+  const forwardMps = Math.max(22, state.speedKmh * HIGHWAY_CONFIG.KMH_TO_MPS);
+  const diagonalVx = Math.sin(state.headingAngle) * Math.min(68, forwardMps * 0.92);
+  const maxVx =
+    PHYSICS_CONSTANTS.STEER_MAX_VX *
+    Math.max(0.86, Math.min(1.22, perf.handlingMult)) *
+    (handbrake ? 1.12 : 1.0);
+  const targetVx = Math.max(-maxVx, Math.min(maxVx, diagonalVx));
+
+  // Lower grip, active tire slip, or heavy handbrake rearGripLoss makes the tail slide loosely!
+  const gripResponse = Math.max(
+    2.2,
+    10.5 * perf.gripLevel * (1 - state.tireSlip * 0.42) * (1 - state.rearGripLoss * 0.58)
+  );
+  const vxLerp = 1 - Math.exp(-gripResponse * clampedDt);
+  state.vx += (targetVx - state.vx) * vxLerp;
+  if (rawSteer === 0 && Math.abs(state.vx) < 0.03 && state.rearGripLoss < 0.05) {
+    state.vx = 0;
+  }
+
+  // Heavy handbrake over-use or hard-brake slip induces genuine fishtail oversteer wobble!
+  if (state.rearGripLoss > 0.42) {
+    const excessLoss = (state.rearGripLoss - 0.42) / 0.58;
+    const fishtailFreq = 8.5 + excessLoss * 6.5;
+    const fishtailForce =
+      Math.sin(elapsedSec * fishtailFreq) *
+      excessLoss *
+      7.2 *
+      (drivetrain === 'RWD' ? 1.25 : 0.85);
+    state.vx += fishtailForce * clampedDt * 3.4;
+    state.headingAngle += Math.sin(elapsedSec * fishtailFreq + 0.6) * excessLoss * 0.42 * clampedDt;
+  } else if (state.tireSlip > 0.34 && input.brake && slideDir !== 0) {
+    const fishtail = Math.sin(elapsedSec * 14) * state.tireSlip * 2.4 * (drivetrain === 'RWD' ? 1.2 : 0.8);
+    state.vx += fishtail * clampedDt * 4.0;
+  }
+
+  state.x += state.vx * clampedDt;
+
+  // Dynamic variable-lane guardrail clamp, Oncoming Highway Median Separators, & Anti-Cheese Shoulder!
+  const roadBounds = getRoadBoundsAtZ(state.z, mapId);
+  const medianOuterX = roadBounds.leftEdgeX - 1.8; // Center divider strip spans [leftEdgeX - 1.8, leftEdgeX]
+  const oncomingOuterWallX = roadBounds.leftEdgeX - 9.0; // 2 oncoming lanes (-10.8..-18.0 when leftEdgeX = -9.0)
+  const minPlayerX = oncomingEnabled
+    ? oncomingOuterWallX + PLAYER_DIMENSIONS.width * 0.5 + 0.06
+    : roadBounds.leftEdgeX + PLAYER_DIMENSIONS.width * 0.5 + 0.04;
+  const maxPlayerX = roadBounds.rightEdgeX - PLAYER_DIMENSIONS.width * 0.5 - 0.04;
+
+  // Center separator bollards/rumble strip between normal & oncoming highways:
+  // slows you down & kicks sparks when pushing across, but lets brave drivers jump into oncoming traffic!
+  const onMedianNow =
+    oncomingEnabled &&
+    state.x < roadBounds.leftEdgeX + 0.25 &&
+    state.x > medianOuterX - 0.18;
+  state.isOnMedian = onMedianNow;
+  state.isOncomingLane = oncomingEnabled && state.x <= medianOuterX - 0.18;
+
+  if (onMedianNow) {
+    // Separator posts scrub speed & rumble chassis while crossing
+    state.speedKmh = Math.max(76, state.speedKmh - 42 * clampedDt);
+    state.scrapeSparks = Math.max(state.scrapeSparks, 0.55);
+  }
+
+  const rightClearance = maxPlayerX - state.x;
+  const leftClearance = oncomingEnabled ? 99 : state.x - minPlayerX;
+  const edgeClearance = Math.min(leftClearance, rightClearance);
+  const onShoulderNow = antiCheese && !state.isOncomingLane && !onMedianNow && edgeClearance < 0.72;
+  state.isOnShoulder = onShoulderNow;
+  if (onShoulderNow) {
+    state.shoulderCheeseSec += clampedDt;
+    if (state.shoulderCheeseSec >= 3.0) {
+      state.shoulderPenaltyCooldown = 3.0;
+    }
+  } else {
+    state.shoulderCheeseSec = Math.max(0, state.shoulderCheeseSec - clampedDt * 2.5);
+    if (state.shoulderPenaltyCooldown > 0) {
+      state.shoulderPenaltyCooldown = Math.max(0, state.shoulderPenaltyCooldown - clampedDt);
+    }
+  }
+
+  let hitGuardrail = false;
+  if (state.x < minPlayerX) {
+    state.x = minPlayerX;
+    if (state.vx < -1.5) {
+      hitGuardrail = true;
+      state.scrapeSparks = 1;
+      state.speedKmh = Math.max(90, state.speedKmh - 8);
+      state.cleanStreakSec = Math.max(0, state.cleanStreakSec - 4);
+    }
+    state.vx = Math.max(0, state.vx * -0.25);
+    state.headingAngle = Math.max(0, state.headingAngle * 0.3);
+  } else if (state.x > maxPlayerX) {
+    state.x = maxPlayerX;
+    if (state.vx > 1.5) {
+      hitGuardrail = true;
+      state.scrapeSparks = 1;
+      state.speedKmh = Math.max(90, state.speedKmh - 8);
+      state.cleanStreakSec = Math.max(0, state.cleanStreakSec - 4);
+    }
+    state.vx = Math.min(0, state.vx * -0.25);
+    state.headingAngle = Math.min(0, state.headingAngle * 0.3);
+  }
+
+  // Visual diagonal yaw & suspension body roll (strictly 0 when straight!)
+  const slipYawExtra =
+    (state.tireSlip * 0.14 + state.rearGripLoss * 0.28) * Math.sign(state.headingAngle || state.vx || 0);
+  const targetYaw = -(state.headingAngle * 0.98 + slipYawExtra);
+  const targetRoll =
+    state.vx * (physicsTier === 'realistic' ? 0.0105 : 0.0086) * (1 + state.tireSlip * 0.38 + state.rearGripLoss * 0.3);
+  const rotLerp = 1 - Math.exp(-13.5 * clampedDt);
+  state.yaw += (targetYaw - state.yaw) * rotLerp;
+  state.bodyRoll += (targetRoll - state.bodyRoll) * rotLerp;
+  if (rawSteer === 0 && Math.abs(state.yaw) < 0.0018 && state.rearGripLoss < 0.05) {
+    state.yaw = 0;
+  }
+  if (rawSteer === 0 && Math.abs(state.bodyRoll) < 0.0015) {
+    state.bodyRoll = 0;
+  }
+
+  // Advance forward distance (cosine projection keeps speed authentic during diagonal weaves)
+  const forwardCos = Math.cos(Math.min(0.68, Math.abs(state.headingAngle)) * 0.55);
+  const dz = state.speedKmh * HIGHWAY_CONFIG.KMH_TO_MPS * forwardCos * clampedDt;
+  state.z += dz;
+  state.distanceKm += dz / 1000;
+  if (state.speedKmh > state.topSpeedKmh) {
+    state.topSpeedKmh = state.speedKmh;
+  }
+
+  // Update gear & RPM
+  const updatedDrivetrain = computeGearAndRpm(state.speedKmh, state.isBoosting);
+  state.gear = updatedDrivetrain.gear;
+  state.rpm = updatedDrivetrain.rpm;
+
+  const shiftedUp = state.gear > prevGear;
+  if (shiftedUp) {
+    state.exhaustPopTimer = 0.22;
+  }
+
+  // Track lane changes for Lane Cut & Swerve Combo detection
+  const newLane = xToLane(state.x);
+  let laneChanged = false;
+  let laneChangeDir = 0;
+  if (newLane !== prevLane) {
+    laneChanged = true;
+    laneChangeDir = newLane > prevLane ? 1 : -1;
+    state.currentLane = newLane;
+
+    const sinceLast = elapsedSec - state.lastLaneChangeTime;
+    if (sinceLast < 1.65 && state.lastLaneChangeDir !== 0 && laneChangeDir !== state.lastLaneChangeDir) {
+      state.swerveChain = Math.min(5, state.swerveChain + 1);
+    } else if (sinceLast >= 1.65) {
+      state.swerveChain = 1;
+    }
+    state.lastLaneChangeTime = elapsedSec;
+    state.lastLaneChangeDir = laneChangeDir;
+  } else if (elapsedSec - state.lastLaneChangeTime > 1.8) {
+    state.swerveChain = 0;
+  }
+
+  return {
+    shiftedUp,
+    hitGuardrail,
+    laneChanged,
+    laneChangeDir,
+    flowTierUp,
+  };
+}
+
+export function updateSlipstreamDraft(
+  player: PlayerPhysicsState,
+  npcs: NpcVehicle[]
+): boolean {
+  let drafting = false;
+  if (player.speedKmh >= 160 && !player.isBraking) {
+    for (let i = 0; i < npcs.length; i++) {
+      const npc = npcs[i];
+      const dz = npc.z - player.z;
+      if (dz > 5.5 && dz < 22 && Math.abs(npc.x - player.x) < 1.45) {
+        drafting = true;
+        break;
+      }
+    }
+  }
+  player.isDrafting = drafting;
+  return drafting;
+}
+
+/**
+ * Automatic No Hesi Proximity Multiplier: driving within 34m of other players
+ * multiplies your score (1.0 -> 1.5 -> 2.0 -> 2.5), disabled during Anti-Cheese Shoulder penalty!
+ */
+export function updateProximityMultiplier(
+  player: PlayerPhysicsState,
+  remoteRacers: RemoteRacerState[],
+  selfId: string,
+  antiCheeseEnabled: boolean = true
+): void {
+  if (antiCheeseEnabled && (player.shoulderCheeseSec >= 3.0 || player.shoulderPenaltyCooldown > 0)) {
+    player.proximityCount = 0;
+    player.proximityMult = 1.0;
+    return;
+  }
+  let nearCount = 0;
+  for (let i = 0; i < remoteRacers.length; i++) {
+    const r = remoteRacers[i];
+    if (r.id === selfId || r.passiveMode) continue;
+    const dist = Math.hypot(r.x - player.x, r.z - player.z);
+    if (dist <= 34) {
+      nearCount += 1;
+    }
+  }
+  player.proximityCount = nearCount;
+  player.proximityMult = nearCount === 0 ? 1.0 : Math.min(2.5, 1.0 + nearCount * 0.5);
+}
+
+export interface SolidCollisionResult {
+  collidedNpc: NpcVehicle | null;
+  impactKind: 'rear' | 'side' | 'scrape' | null;
+  impactSeverity: number; // 0..1 (light graze ~0.12, hard rear-end/head-on ~0.85..1.0)
+}
+
+export function getNpcMass(type: NpcVehicle['type']): number {
+  switch (type) {
+    case 'semi_truck':
+      return 18.0;
+    case 'bus':
+      return 12.0;
+    case 'box_truck':
+    case 'flatbed_truck':
+      return 7.5;
+    case 'pickup':
+    case 'ambulance':
+      return 2.65;
+    case 'suv':
+    case 'van':
+      return 2.25;
+    case 'wagon':
+      return 1.65;
+    case 'muscle_classic':
+      return 1.58;
+    case 'sedan':
+    case 'taxi':
+      return 1.52;
+    case 'coupe':
+      return 1.32;
+    case 'hatchback':
+      return 1.22;
+    case 'kei_car':
+    case 'kei_truck':
+      return 0.85;
+    default:
+      return 1.50;
+  }
+}
+
+export function getRotatedNpcExtents(
+  dims: { width: number; length: number },
+  yaw: number
+): { halfW: number; halfL: number } {
+  const c = Math.abs(Math.cos(yaw));
+  const s = Math.abs(Math.sin(yaw));
+  return {
+    halfW: (dims.width * c + dims.length * s) * 0.5,
+    halfL: (dims.length * c + dims.width * s) * 0.5,
+  };
+}
+
+export function resolveSolidCollisions(
+  player: PlayerPhysicsState,
+  npcs: NpcVehicle[],
+  mapId: MapId = 'shuto_c1',
+  oncomingEnabled: boolean = false,
+  playerMassMult: number = 1.0
+): SolidCollisionResult {
+  let primaryNpc: NpcVehicle | null = null;
+  let primaryKind: 'rear' | 'side' | 'scrape' | null = null;
+  let primarySeverity = 0;
+  const roadBounds = getRoadBoundsAtZ(player.z, mapId);
+  const minX = oncomingEnabled
+    ? roadBounds.leftEdgeX - 9.0 + PLAYER_DIMENSIONS.width * 0.5 + 0.06
+    : roadBounds.leftEdgeX + PLAYER_DIMENSIONS.width * 0.5 + 0.04;
+  const maxX = roadBounds.rightEdgeX - PLAYER_DIMENSIONS.width * 0.5 - 0.04;
+
+  // Slightly tighten effective half-width when diagonally angled so clean diagonal slices feel fair
+  const diagSlack = Math.abs(player.headingAngle) * 0.14;
+  const playerMass = 1.42 * Math.max(0.7, Math.min(1.5, playerMassMult));
+  const boostFactor = player.isBoosting ? 1.44 : 1.0;
+
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < npcs.length; i++) {
+      const npc = npcs[i];
+      const dims = NPC_DIMENSIONS[npc.type];
+      const npcExt = getRotatedNpcExtents(dims, npc.yaw);
+
+      const halfW = Math.max(0.9, PLAYER_DIMENSIONS.width * 0.5 + npcExt.halfW - diagSlack);
+      const halfL = PLAYER_DIMENSIONS.length * 0.5 + npcExt.halfL;
+
+      const dx = player.x - npc.x;
+      const dz = player.z - npc.z;
+      const absDx = Math.abs(dx);
+      const absDz = Math.abs(dz);
+
+      if (absDx < halfW && absDz < halfL) {
+        const penX = halfW - absDx;
+        const penZ = halfL - absDz;
+        const npcMass = getNpcMass(npc.type);
+        const impulseRatio = playerMass / (playerMass + npcMass); // ~0.52 vs coupe, ~0.073 vs semi
+        const npcKickScale = Math.max(0.06, impulseRatio * 1.85);
+        const playerAbsorbScale = Math.max(0.35, 1.0 - impulseRatio * 0.55); // Heavy trucks scrub player harder
+        const isHeavyTruck = npcMass >= 7.0;
+
+        const npcSignedSpeed = npc.isOncoming ? -npc.speedKmh : npc.speedKmh;
+        const closingKmh = Math.max(0, player.speedKmh - npcSignedSpeed);
+        const lateralImpact = Math.abs(player.vx);
+
+        // Distinguish shallow side-graze/scrape vs gentle bump vs heavy crash!
+        const resolveAlongZ = penZ <= penX * 1.15;
+        const isLightScrape =
+          !resolveAlongZ &&
+          !npc.isOncoming &&
+          penX < 0.36 &&
+          lateralImpact < 8.4 &&
+          !player.isBoosting;
+
+        if (isLightScrape) {
+          // Realistic light paint-scrape: gentle nudge + sparks, does NOT fling NPC or trigger hazards!
+          const pushDir = dx >= 0 ? 1 : -1;
+          const targetX = npc.x + pushDir * (halfW + 0.03);
+          player.x = Math.max(minX, Math.min(maxX, targetX));
+          player.vx = pushDir * Math.max(1.6, Math.min(3.8, lateralImpact * 0.42));
+          player.speedKmh = Math.max(60, player.speedKmh - (2.4 + penX * 9.5));
+          player.scrapeSparks = Math.max(player.scrapeSparks, 0.72);
+
+          // Tiny mass-scaled nudge only (no spin-out flinging, no hazard flash!)
+          const tinyKick = Math.min(2.2, (0.65 + lateralImpact * 0.22) * npcKickScale);
+          npc.crashVx = (npc.crashVx ?? 0) - pushDir * tinyKick;
+          npc.crashYawVel = (npc.crashYawVel ?? 0) + pushDir * (0.28 * npcKickScale);
+          npc.crashSpinTimer = Math.max(npc.crashSpinTimer ?? 0, 0.22);
+
+          if (!primaryNpc) {
+            primaryNpc = npc;
+            primaryKind = 'scrape';
+            primarySeverity = Math.max(0.08, Math.min(0.24, (penX / 0.36) * 0.22));
+          }
+        } else if (resolveAlongZ) {
+          // Rear-end or head-on impact: scaled continuously by closing speed, boost & weight!
+          const rawImpact = Math.min(1.25, (closingKmh / 145) * boostFactor);
+          const isGentleBump = closingKmh < 24 && !player.isBoosting && !npc.isOncoming;
+          const severity = isGentleBump
+            ? Math.max(0.08, closingKmh / 85)
+            : Math.max(0.18, Math.min(1.0, rawImpact));
+          const offCenter = Math.max(-1, Math.min(1, dx / Math.max(0.4, halfW)));
+          const spinDir = offCenter === 0 ? (player.vx >= 0 ? 1 : -1) : Math.sign(offCenter);
+
+          if (dz <= 0) {
+            player.z = npc.z - halfL - 0.08;
+            const targetFollow = npc.isOncoming
+              ? Math.max(34, player.speedKmh * (0.42 - impulseRatio * 0.14))
+              : Math.min(
+                  player.speedKmh,
+                  Math.max(40, npc.speedKmh - 6 - (isHeavyTruck ? 14 : 0) + severity * 10 * impulseRatio)
+                );
+            player.speedKmh = targetFollow;
+          } else {
+            player.z = npc.z + halfL + 0.08;
+            player.speedKmh = Math.max(player.speedKmh, npc.speedKmh + 6);
+          }
+
+          if (isGentleBump) {
+            // Light rear tap: gentle nudge without sending traffic flying or flashing hazards
+            npc.crashVx = (npc.crashVx ?? 0) - spinDir * 1.15 * npcKickScale * (0.4 + Math.abs(offCenter) * 0.6);
+            npc.crashYawVel = (npc.crashYawVel ?? 0) + spinDir * 0.45 * npcKickScale;
+            npc.crashSpinTimer = Math.max(npc.crashSpinTimer ?? 0, 0.22);
+            if (!npc.isOncoming) {
+              npc.speedKmh = Math.min(235, npc.speedKmh + closingKmh * 0.35 * impulseRatio);
+            }
+          } else {
+            // Significant / high-speed / boosted impact scaled by weight ratio!
+            const lateralKick =
+              -spinDir *
+              Math.min(14.0, (1.4 + severity * 10.4) * npcKickScale * (0.38 + Math.abs(offCenter) * 0.82));
+            const spinCap = isHeavyTruck ? 1.8 : 8.5;
+            const spinRate =
+              spinDir *
+              Math.min(spinCap, (0.9 + severity * 6.2) * npcKickScale * (0.3 + Math.abs(offCenter) * 0.9));
+            npc.crashVx = (npc.crashVx ?? 0) + lateralKick;
+            npc.crashYawVel = (npc.crashYawVel ?? 0) + spinRate;
+            const durCap = isHeavyTruck ? 0.68 : 2.35;
+            npc.crashSpinTimer = Math.max(
+              npc.crashSpinTimer ?? 0,
+              Math.min(durCap, (0.42 + severity * 1.65) * Math.min(1.25, npcKickScale + 0.25))
+            );
+            if (severity >= 0.45 || npc.isOncoming) {
+              npc.crashHazardTimer = Math.max(npc.crashHazardTimer ?? 0, 4.2);
+            }
+            if (!npc.isOncoming) {
+              npc.speedKmh = Math.min(235, npc.speedKmh + closingKmh * (0.68 * impulseRatio) * boostFactor);
+            } else {
+              npc.speedKmh = Math.max(15, npc.speedKmh * (1 - 0.55 * impulseRatio));
+            }
+            player.isBoosting = false;
+          }
+
+          player.scrapeSparks = Math.max(player.scrapeSparks, Math.min(1.0, 0.45 + severity * 0.6));
+          if (!primaryNpc || severity > primarySeverity) {
+            primaryNpc = npc;
+            primaryKind = isGentleBump ? 'scrape' : 'rear';
+            primarySeverity = severity;
+          }
+        } else {
+          // Side-swipe / door slam scaled by lateral velocity, boost & mass!
+          const pushDir = dx >= 0 ? 1 : -1;
+          const speedContrib = Math.min(1.0, (lateralImpact / 13.5) * 0.68 + (closingKmh / 170) * 0.32);
+          const severity = Math.max(0.10, Math.min(1.0, speedContrib * boostFactor));
+          const isLightTap = lateralImpact < 4.8 && !player.isBoosting && closingKmh < 35;
+
+          const targetX = npc.x + pushDir * (halfW + 0.05);
+          if (targetX >= minX && targetX <= maxX) {
+            player.x = targetX;
+            player.vx = pushDir * Math.max(2.4, Math.min(10.5, lateralImpact * 0.56 * playerAbsorbScale));
+          } else {
+            player.x = Math.max(minX, Math.min(maxX, targetX));
+            player.z = npc.z - halfL - 0.06;
+            player.speedKmh = Math.min(player.speedKmh, Math.max(48, npc.speedKmh - 8));
+          }
+
+          player.speedKmh = Math.max(
+            56,
+            player.speedKmh * (1 - (0.04 + severity * 0.14 * playerAbsorbScale))
+          );
+          if (!isLightTap) {
+            player.isBoosting = false;
+          }
+          player.scrapeSparks = Math.max(player.scrapeSparks, Math.min(1.0, 0.4 + severity * 0.6));
+
+          if (isLightTap) {
+            // Light side touch: gentle nudge, does NOT fling NPC or switch on hazards
+            npc.crashVx = (npc.crashVx ?? 0) - pushDir * Math.min(3.0, (1.1 + lateralImpact * 0.35) * npcKickScale);
+            npc.crashYawVel = (npc.crashYawVel ?? 0) + pushDir * 0.55 * npcKickScale;
+            npc.crashSpinTimer = Math.max(npc.crashSpinTimer ?? 0, 0.30);
+          } else {
+            const latShove = Math.min(13.5, (2.2 + severity * 9.2) * npcKickScale);
+            const spinRate = Math.min(isHeavyTruck ? 1.6 : 6.4, (0.9 + severity * 4.5) * npcKickScale);
+            npc.crashVx = (npc.crashVx ?? 0) - pushDir * latShove;
+            npc.crashYawVel = (npc.crashYawVel ?? 0) + pushDir * spinRate;
+            const durCap = isHeavyTruck ? 0.62 : 1.95;
+            npc.crashSpinTimer = Math.max(
+              npc.crashSpinTimer ?? 0,
+              Math.min(durCap, (0.45 + severity * 1.25) * Math.min(1.2, npcKickScale + 0.25))
+            );
+            if (severity >= 0.44) {
+              npc.crashHazardTimer = Math.max(npc.crashHazardTimer ?? 0, 3.6);
+            }
+          }
+
+          if (!primaryNpc || severity > primarySeverity) {
+            primaryNpc = npc;
+            primaryKind = isLightTap ? 'scrape' : 'side';
+            primarySeverity = severity;
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    collidedNpc: primaryNpc,
+    impactKind: primaryKind,
+    impactSeverity: primarySeverity,
+  };
+}
+
+export interface RivalRamResult {
+  rammedRacer: RemoteRacerState | null;
+  pushVxOnTarget: number;
+  speedDropOnTarget: number;
+  intensity: number;
+}
+
+function isBlockedByNpcBetween(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  npcs: NpcVehicle[]
+): boolean {
+  if (npcs.length === 0) return false;
+  const minX = Math.min(ax, bx) - 0.9;
+  const maxX = Math.max(ax, bx) + 0.9;
+  const minZ = Math.min(az, bz) - 1.3;
+  const maxZ = Math.max(az, bz) + 1.3;
+  const segDx = bx - ax;
+  const segDz = bz - az;
+  const lenSq = segDx * segDx + segDz * segDz;
+
+  for (let i = 0; i < npcs.length; i++) {
+    const npc = npcs[i];
+    const dims = NPC_DIMENSIONS[npc.type];
+    const npcExt = getRotatedNpcExtents(dims, npc.yaw);
+    const halfW = npcExt.halfW;
+    const halfL = npcExt.halfL;
+    if (
+      npc.x + halfW <= minX ||
+      npc.x - halfW >= maxX ||
+      npc.z + halfL <= minZ ||
+      npc.z - halfL >= maxZ
+    ) {
+      continue;
+    }
+    if (lenSq < 0.001) continue;
+    const t = Math.max(0, Math.min(1, ((npc.x - ax) * segDx + (npc.z - az) * segDz) / lenSq));
+    const closestX = ax + segDx * t;
+    const closestZ = az + segDz * t;
+    if (
+      Math.abs(npc.x - closestX) < halfW + PLAYER_DIMENSIONS.width * 0.34 &&
+      Math.abs(npc.z - closestZ) < halfL + PLAYER_DIMENSIONS.length * 0.32
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Solid 2-pass physical car-to-car ramming between the local player and remote human players / AI bots!
+ * Always resolves side-to-side & rear overlaps solidly (zero phasing!) and blocks hits through intervening NPCs.
+ */
+export function resolveRivalRamming(
+  player: PlayerPhysicsState,
+  remoteRacers: RemoteRacerState[],
+  selfId: string,
+  ramMass: number = 1.0,
+  mapId: MapId = 'shuto_c1',
+  oncomingEnabled: boolean = false,
+  npcs: NpcVehicle[] = []
+): RivalRamResult {
+  if (player.passiveMode) {
+    return { rammedRacer: null, pushVxOnTarget: 0, speedDropOnTarget: 0, intensity: 0 };
+  }
+
+  const roadBounds = getRoadBoundsAtZ(player.z, mapId);
+  const minX = oncomingEnabled
+    ? roadBounds.leftEdgeX - 9.0 + PLAYER_DIMENSIONS.width * 0.5 + 0.06
+    : roadBounds.leftEdgeX + PLAYER_DIMENSIONS.width * 0.5 + 0.04;
+  const maxX = roadBounds.rightEdgeX - PLAYER_DIMENSIONS.width * 0.5 - 0.04;
+  const halfW = PLAYER_DIMENSIONS.width + 0.08;
+  const halfL = PLAYER_DIMENSIONS.length + 0.08;
+
+  let result: RivalRamResult = {
+    rammedRacer: null,
+    pushVxOnTarget: 0,
+    speedDropOnTarget: 0,
+    intensity: 0,
+  };
+
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < remoteRacers.length; i++) {
+      const rival = remoteRacers[i];
+      if (rival.id === selfId || rival.passiveMode) continue;
+
+      const dx = player.x - rival.x;
+      const dz = player.z - rival.z;
+      const absDx = Math.abs(dx);
+      const absDz = Math.abs(dz);
+
+      if (absDx < halfW && absDz < halfL) {
+        // Never allow players to ram/hit each other through a physical NPC vehicle sitting between them!
+        if (isBlockedByNpcBetween(player.x, player.z, rival.x, rival.z, npcs)) {
+          continue;
+        }
+
+        const penX = halfW - absDx;
+        const penZ = halfL - absDz;
+        const dirX = dx >= 0 ? 1 : -1;
+        const massRatio = Math.max(0.65, Math.min(1.45, ramMass));
+        const relSpeed = Math.abs(player.speedKmh - rival.speedKmh);
+        const intensity = Math.max(0.35, Math.min(1.0, 0.35 + relSpeed / 95 + Math.abs(player.vx) / 16));
+
+        let pushVxOnTarget = -dirX * (8.5 + intensity * 6.5) * massRatio;
+        let speedDropOnTarget = (10 + intensity * 18) * massRatio;
+
+        if (penX < penZ * 1.35) {
+          // Solid side-to-side door slam!
+          const isLightTouch = penX < 0.28 && Math.abs(player.vx) < 4.5;
+          player.x = Math.max(minX, Math.min(maxX, rival.x + dirX * (halfW + 0.06)));
+          player.vx = dirX * (isLightTouch ? 3.4 : Math.max(5.8, 8.2 / massRatio));
+          player.speedKmh = Math.max(70, player.speedKmh - (isLightTouch ? 3 : (6 + intensity * 7) / massRatio));
+          if (!isLightTouch) {
+            player.tireSlip = Math.min(1, player.tireSlip + 0.32);
+          }
+        } else {
+          // Solid rear / front shunt!
+          if (dz <= 0) {
+            player.z = rival.z - halfL - 0.08;
+            player.speedKmh = Math.max(65, Math.min(player.speedKmh - 12 / massRatio, rival.speedKmh - 6));
+            pushVxOnTarget = (player.vx >= 0 ? 1 : -1) * 5.8 * massRatio;
+            speedDropOnTarget = -(8 + intensity * 10);
+          } else {
+            player.z = rival.z + halfL + 0.08;
+            player.speedKmh = Math.min(350, player.speedKmh + 8);
+            speedDropOnTarget = 16 * massRatio;
+          }
+        }
+
+        player.scrapeSparks = 1.0;
+        if (!result.rammedRacer && player.ramCooldown <= 0) {
+          player.ramCooldown = 0.36;
+          result = {
+            rammedRacer: rival,
+            pushVxOnTarget,
+            speedDropOnTarget,
+            intensity,
+          };
+        }
+      }
+    }
+  }
+
+  return result;
+}
+
+export interface BotNpcCollisionTarget {
+  x: number;
+  z: number;
+  speedKmh: number;
+  yaw: number;
+  targetLane?: number;
+  laneTimer?: number;
+  ramStunTimer?: number;
+  isBraking: boolean;
+}
+
+/**
+ * Authoritative solid bot-vs-NPC separation & crash physics so server bots NEVER phase through traffic
+ * or ram humans cleanly through a blocking NPC vehicle!
+ */
+export function resolveBotVsNpcCollisions(
+  bot: BotNpcCollisionTarget,
+  npcs: NpcVehicle[],
+  mapId: MapId = 'shuto_c1',
+  oncomingEnabled: boolean = false
+): NpcVehicle | null {
+  const roadBounds = getRoadBoundsAtZ(bot.z, mapId);
+  const minX = oncomingEnabled
+    ? roadBounds.leftEdgeX - 9.0 + PLAYER_DIMENSIONS.width * 0.5 + 0.08
+    : roadBounds.leftEdgeX + PLAYER_DIMENSIONS.width * 0.5 + 0.08;
+  const maxX = roadBounds.rightEdgeX - PLAYER_DIMENSIONS.width * 0.5 - 0.08;
+
+  let hitNpc: NpcVehicle | null = null;
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < npcs.length; i++) {
+      const npc = npcs[i];
+      const dims = NPC_DIMENSIONS[npc.type];
+      const npcExt = getRotatedNpcExtents(dims, npc.yaw);
+      const halfW = PLAYER_DIMENSIONS.width * 0.5 + npcExt.halfW + 0.04;
+      const halfL = PLAYER_DIMENSIONS.length * 0.5 + npcExt.halfL + 0.04;
+
+      const dx = bot.x - npc.x;
+      const dz = bot.z - npc.z;
+      const absDx = Math.abs(dx);
+      const absDz = Math.abs(dz);
+
+      if (absDx < halfW && absDz < halfL) {
+        const penX = halfW - absDx;
+        const penZ = halfL - absDz;
+        const npcMass = getNpcMass(npc.type);
+        const impulseRatio = 1.42 / (1.42 + npcMass);
+        const npcKickScale = Math.max(0.06, impulseRatio * 1.8);
+        const isHeavyTruck = npcMass >= 7.0;
+        const npcSignedSpeed = npc.isOncoming ? -npc.speedKmh : npc.speedKmh;
+        const closingKmh = Math.max(0, bot.speedKmh - npcSignedSpeed);
+        const resolveAlongZ =
+          penZ <= penX * 1.12 || (absDx < halfW * 0.55 && absDz > halfL * 0.35);
+
+        if (resolveAlongZ) {
+          const severity = Math.max(0.14, Math.min(0.95, closingKmh / 145));
+          const spinDir = dx === 0 ? 1 : Math.sign(dx);
+          if (dz <= 0) {
+            bot.z = npc.z - halfL - 0.06;
+            bot.speedKmh = Math.max(52, Math.min(bot.speedKmh, Math.max(52, npc.speedKmh - 6)));
+          } else {
+            bot.z = npc.z + halfL + 0.06;
+          }
+          bot.isBraking = true;
+          bot.ramStunTimer = Math.max(bot.ramStunTimer ?? 0, 0.55);
+
+          if (closingKmh > 26) {
+            npc.crashVx = (npc.crashVx ?? 0) - spinDir * Math.min(11, (2.2 + severity * 7.2) * npcKickScale);
+            npc.crashYawVel = (npc.crashYawVel ?? 0) + spinDir * Math.min(isHeavyTruck ? 1.6 : 5.5, (1.2 + severity * 4.5) * npcKickScale);
+            npc.crashSpinTimer = Math.max(
+              npc.crashSpinTimer ?? 0,
+              Math.min(isHeavyTruck ? 0.6 : 1.75, (0.45 + severity * 1.1) * Math.min(1.15, npcKickScale + 0.25))
+            );
+            if (severity >= 0.45) {
+              npc.crashHazardTimer = Math.max(npc.crashHazardTimer ?? 0, 3.2);
+            }
+          }
+        } else {
+          const pushDir = dx >= 0 ? 1 : -1;
+          const pushedX = npc.x + pushDir * (halfW + 0.05);
+          if (pushedX >= minX && pushedX <= maxX) {
+            bot.x = pushedX;
+          } else {
+            bot.x = Math.max(minX, Math.min(maxX, pushedX));
+            bot.z = npc.z - halfL - 0.06;
+          }
+          bot.targetLane = xToLane(bot.x);
+          bot.laneTimer = 1.25;
+          bot.yaw = pushDir * 0.12;
+          bot.speedKmh = Math.max(68, bot.speedKmh * 0.9);
+          bot.isBraking = true;
+
+          npc.crashVx = (npc.crashVx ?? 0) - pushDir * Math.min(6.5, 2.4 * npcKickScale);
+          npc.crashYawVel = (npc.crashYawVel ?? 0) + pushDir * Math.min(isHeavyTruck ? 1.2 : 3.5, 1.0 * npcKickScale);
+          npc.crashSpinTimer = Math.max(npc.crashSpinTimer ?? 0, isHeavyTruck ? 0.35 : 0.45);
+        }
+
+        if (!hitNpc) hitNpc = npc;
+      }
+    }
+  }
+  return hitNpc;
+}
+
+export interface RivalMotionState {
+  smoothX: number;
+  smoothZ: number;
+  smoothYaw: number;
+  smoothSpeedKmh: number;
+  avoidOffsetX: number;
+}
+
+export function resolveRivalTrafficAvoidance(
+  rival: RivalMotionState,
+  targetX: number,
+  npcs: NpcVehicle[],
+  dt: number,
+  mapId: MapId = 'shuto_c1',
+  oncomingEnabled: boolean = false
+): void {
+  const clampedDt = Math.min(Math.max(dt, 0), 0.05);
+  const road = getRoadBoundsAtZ(rival.smoothZ, mapId);
+  const minX = oncomingEnabled
+    ? road.leftEdgeX - 9.0 + PLAYER_DIMENSIONS.width * 0.5 + 0.12
+    : road.leftEdgeX + PLAYER_DIMENSIONS.width * 0.5 + 0.12;
+  const maxX = road.rightEdgeX - PLAYER_DIMENSIONS.width * 0.5 - 0.12;
+
+  let blockingNpc: NpcVehicle | null = null;
+  let closestDz = Infinity;
+  const desiredBaseX = Math.max(minX, Math.min(maxX, targetX));
+
+  for (let i = 0; i < npcs.length; i++) {
+    const npc = npcs[i];
+    const dims = NPC_DIMENSIONS[npc.type];
+    const npcExt = getRotatedNpcExtents(dims, npc.yaw);
+    const halfL = PLAYER_DIMENSIONS.length * 0.5 + npcExt.halfL;
+    const halfW = PLAYER_DIMENSIONS.width * 0.5 + npcExt.halfW;
+    const dz = npc.z - rival.smoothZ;
+
+    if (dz > -halfL - 1.5 && dz < 42 + halfL) {
+      if (Math.abs(npc.x - (desiredBaseX + rival.avoidOffsetX)) < halfW + 0.55) {
+        if (dz < closestDz) {
+          closestDz = dz;
+          blockingNpc = npc;
+        }
+      }
+    }
+  }
+
+  let desiredAvoidX = 0;
+  if (blockingNpc) {
+    let bestLaneX = desiredBaseX;
+    let bestScore = -Infinity;
+    for (let lane = road.activeMinLane; lane <= road.activeMaxLane; lane++) {
+      const lx = laneToX(lane);
+      let blocked = false;
+      for (let i = 0; i < npcs.length; i++) {
+        const n = npcs[i];
+        const d = NPC_DIMENSIONS[n.type];
+        const nExt = getRotatedNpcExtents(d, n.yaw);
+        const dz = Math.abs(n.z - rival.smoothZ);
+        if (dz < PLAYER_DIMENSIONS.length * 0.5 + nExt.halfL + 14) {
+          if (Math.abs(n.x - lx) < PLAYER_DIMENSIONS.width * 0.5 + nExt.halfW + 0.45) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      if (!blocked) {
+        const score = -Math.abs(lx - rival.smoothX) - Math.abs(lx - desiredBaseX) * 0.35;
+        if (score > bestScore) {
+          bestScore = score;
+          bestLaneX = lx;
+        }
+      }
+    }
+    desiredAvoidX = bestLaneX - desiredBaseX;
+  }
+
+  const prevX = rival.smoothX;
+  rival.avoidOffsetX += (desiredAvoidX - rival.avoidOffsetX) * (1 - Math.exp(-7.5 * clampedDt));
+  const targetCombinedX = Math.max(minX, Math.min(maxX, desiredBaseX + rival.avoidOffsetX));
+  rival.smoothX += (targetCombinedX - rival.smoothX) * (1 - Math.exp(-9.5 * clampedDt));
+
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < npcs.length; i++) {
+      const npc = npcs[i];
+      const dims = NPC_DIMENSIONS[npc.type];
+      const npcExt = getRotatedNpcExtents(dims, npc.yaw);
+      const halfW = PLAYER_DIMENSIONS.width * 0.5 + npcExt.halfW + 0.08;
+      const halfL = PLAYER_DIMENSIONS.length * 0.5 + npcExt.halfL + 0.12;
+
+      const dx = rival.smoothX - npc.x;
+      const dz = rival.smoothZ - npc.z;
+      const absDx = Math.abs(dx);
+      const absDz = Math.abs(dz);
+
+      if (absDx < halfW && absDz < halfL) {
+        const penX = halfW - absDx;
+        const penZ = halfL - absDz;
+
+        if (penX < penZ * 1.1) {
+          const dir = dx >= 0 ? 1 : -1;
+          const pushedX = npc.x + dir * (halfW + 0.06);
+          if (pushedX >= minX && pushedX <= maxX) {
+            rival.smoothX = pushedX;
+            rival.avoidOffsetX = pushedX - desiredBaseX;
+          } else {
+            const oppX = npc.x - dir * (halfW + 0.06);
+            if (oppX >= minX && oppX <= maxX) {
+              rival.smoothX = oppX;
+              rival.avoidOffsetX = oppX - desiredBaseX;
+            } else {
+              rival.smoothZ = npc.z - halfL - 0.1;
+              rival.smoothSpeedKmh = Math.min(rival.smoothSpeedKmh, npc.speedKmh);
+            }
+          }
+        } else {
+          if (dz <= 0) {
+            rival.smoothZ = npc.z - halfL - 0.1;
+            rival.smoothSpeedKmh = Math.min(rival.smoothSpeedKmh, npc.speedKmh);
+          } else {
+            rival.smoothZ = npc.z + halfL + 0.1;
+          }
+        }
+      }
+    }
+  }
+
+  rival.smoothX = Math.max(minX, Math.min(maxX, rival.smoothX));
+  const latVel = clampedDt > 0.001 ? (rival.smoothX - prevX) / clampedDt : 0;
+  const avoidYaw = Math.max(-0.18, Math.min(0.18, -latVel * 0.016));
+  rival.smoothYaw += (avoidYaw - rival.smoothYaw) * (1 - Math.exp(-10 * clampedDt));
+}
+
+export function applyCollisionImpact(
+  state: PlayerPhysicsState,
+  npcX: number
+): void {
+  state.speedKmh = Math.max(60, state.speedKmh * 0.72);
+  const pushDir = state.x >= npcX ? 1 : -1;
+  state.vx = pushDir * 7.5;
+  state.hitCooldown = 0.75;
+  state.isBoosting = false;
+  state.scrapeSparks = 1.0;
+  // Reset clean-driving Flow State streak & Overcharge cap on collision
+  state.cleanStreakSec = 0;
+  state.flowTier = 0;
+  state.flowProgress = 0;
+  state.maxNos = 100;
+  state.nos = Math.min(state.nos, 100);
+}
+
