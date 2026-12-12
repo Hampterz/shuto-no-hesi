@@ -539,12 +539,10 @@ export default function App() {
       .then((data) => {
         if (data?.publicUrl) {
           setPublicOrigin(data.publicUrl);
-        } else if (data?.isLocalRequest && !data?.publicUrl) {
-          startOnlineTunnelFromHome();
         }
       })
       .catch(() => {});
-  }, [startOnlineTunnelFromHome]);
+  }, []);
 
   const handleGraphicsPatch = useCallback((patch: Partial<GraphicsSettings>) => {
     setGraphics((prev) => {

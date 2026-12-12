@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Crown, Globe, Link2, Play, Sliders, Users, Wifi, Wrench } from 'lucide-react';
+import { Check, Copy, Crown, Globe, Play, Sliders, Users, Wifi, Wrench } from 'lucide-react';
 import {
   GAME_MODES,
   MAP_PRESETS,
@@ -45,7 +45,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onOpenGarage,
   onStartSolo,
 }) => {
-  const [copiedHomeLink, setCopiedHomeLink] = useState(false);
+  const [copiedTarget, setCopiedTarget] = useState<'local' | 'render' | null>(null);
   const preset = PLAYER_CAR_PRESETS[customization.model] ?? PLAYER_CAR_PRESETS.rx7_yellow;
   const modeMeta = GAME_MODES[settings.gameMode] ?? GAME_MODES.endless;
   const mapMeta = MAP_PRESETS[settings.mapId] ?? MAP_PRESETS.shuto_c1;
@@ -56,14 +56,12 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       window.location.hostname === '127.0.0.1' ||
       /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(window.location.hostname));
 
-  const shareHomeUrl =
-    publicOrigin &&
-    !publicOrigin.includes('localhost') &&
-    !publicOrigin.includes('127.0.0.1')
-      ? publicOrigin.replace(/\/+$/, '') + '/'
-      : !isLocalHostOrigin && typeof window !== 'undefined'
-        ? `${window.location.origin}/`
-        : '';
+  const copyPartyCode = (target: 'local' | 'render') => {
+    const code = roomCode || 'SHU-0001';
+    navigator.clipboard?.writeText(code).catch(() => {});
+    setCopiedTarget(target);
+    window.setTimeout(() => setCopiedTarget((prev) => (prev === target ? null : prev)), 1600);
+  };
 
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-start p-4 sm:p-7 md:p-10 pointer-events-none">
@@ -182,7 +180,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 <span className="font-pixel text-[8.5px]">CREATE LOBBY</span>
               </div>
               <span className="font-retro text-[13px] text-cyan-200 leading-none">
-                ONLINE LINK &amp; ADMIN
+                PARTY CODE &amp; ADMIN
               </span>
             </button>
 
@@ -197,7 +195,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 <span className="font-pixel text-[8.5px]">JOIN LOBBY</span>
               </div>
               <span className="font-retro text-[13px] text-purple-200 leading-none">
-                CODE / INVITE / SCAN
+                RENDER OR LOCAL CODE
               </span>
             </button>
           </div>
@@ -224,58 +222,77 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </button>
           </div>
 
-          {/* Online Share Link Bar right on Homescreen (friends land on Homescreen, customize car, then Join!) */}
-          <div className="bg-[#070d19] border border-[#243757] p-2.5 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-pixel text-[6.5px] text-emerald-300 flex items-center gap-1.5 tracking-widest">
-                <Globe className="w-3 h-3" />
-                SHARE ONLINE GAME LINK
-              </span>
-              <span className="font-retro text-[12px] text-slate-400">
-                FRIEND CUSTOMIZES CAR &amp; JOINS
-              </span>
-            </div>
-            {shareHomeUrl ? (
-              <div className="flex items-center justify-between gap-2">
+          {/* Split Party Codes: 1. Localhost Code & 2. Render Online Code */}
+          <div className="grid grid-cols-2 gap-2" data-testid="home-party-codes">
+            <div
+              className={`bg-[#070d19] border p-2 space-y-1 ${
+                isLocalHostOrigin ? 'border-cyan-400/70' : 'border-[#243757]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="font-pixel text-[6px] text-cyan-300 flex items-center gap-1">
+                  <Wifi className="w-3 h-3" />
+                  LOCALHOST
+                </span>
+                {isLocalHostOrigin && (
+                  <span className="px-1 py-0.5 bg-cyan-950 border border-cyan-500/60 font-pixel text-[5px] text-cyan-200">
+                    ACTIVE
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center justify-between gap-1.5">
                 <span
-                  className="font-retro text-[14px] text-white truncate"
-                  data-testid="home-share-url"
+                  className="font-pixel text-[10px] text-[#fde047] tracking-wider truncate"
+                  data-testid="home-localhost-code"
                 >
-                  {shareHomeUrl}
+                  {roomCode}
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(shareHomeUrl).catch(() => {});
-                    setCopiedHomeLink(true);
-                    window.setTimeout(() => setCopiedHomeLink(false), 1600);
-                  }}
-                  className="pixel-btn px-2.5 py-1 border-emerald-400 bg-[#0d2b20] font-pixel text-[6.5px] text-emerald-200 shrink-0 flex items-center gap-1"
-                  data-testid="home-copy-link"
+                  onClick={() => copyPartyCode('local')}
+                  className="pixel-btn px-1.5 py-0.5 border-cyan-400/70 bg-[#0d1e33] font-pixel text-[5.5px] text-cyan-200 shrink-0 flex items-center gap-1"
+                  data-testid="home-copy-local-code"
                 >
-                  {copiedHomeLink ? <Check className="w-3 h-3" /> : <Link2 className="w-3 h-3" />}
-                  {copiedHomeLink ? 'COPIED!' : 'COPY LINK'}
+                  {copiedTarget === 'local' ? <Check className="w-2.5 h-2.5" /> : <Copy className="w-2.5 h-2.5" />}
+                  {copiedTarget === 'local' ? 'OK' : 'COPY'}
                 </button>
               </div>
-            ) : (
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-retro text-[13.5px] text-slate-300 truncate">
-                  {tunnelStarting ? 'Generating public link...' : 'Get a public link for friends off Wi-Fi'}
+            </div>
+
+            <div
+              className={`bg-[#070d19] border p-2 space-y-1 ${
+                !isLocalHostOrigin ? 'border-emerald-400/70' : 'border-[#243757]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="font-pixel text-[6px] text-emerald-300 flex items-center gap-1">
+                  <Globe className="w-3 h-3" />
+                  RENDER
                 </span>
-                {onStartOnlineTunnel && (
-                  <button
-                    type="button"
-                    disabled={tunnelStarting}
-                    onClick={onStartOnlineTunnel}
-                    className="pixel-btn px-2.5 py-1 border-emerald-400 bg-[#0d2b20] font-pixel text-[6.5px] text-emerald-200 shrink-0 flex items-center gap-1 disabled:opacity-60"
-                    data-testid="home-get-link-btn"
-                  >
-                    <Globe className="w-3 h-3" />
-                    {tunnelStarting ? 'LOADING...' : 'GET LINK'}
-                  </button>
+                {!isLocalHostOrigin && (
+                  <span className="px-1 py-0.5 bg-emerald-950 border border-emerald-500/60 font-pixel text-[5px] text-emerald-200">
+                    LIVE
+                  </span>
                 )}
               </div>
-            )}
+              <div className="flex items-center justify-between gap-1.5">
+                <span
+                  className="font-pixel text-[10px] text-[#fde047] tracking-wider truncate"
+                  data-testid="home-render-code"
+                >
+                  {roomCode}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copyPartyCode('render')}
+                  className="pixel-btn px-1.5 py-0.5 border-emerald-400/70 bg-[#0d2b20] font-pixel text-[5.5px] text-emerald-200 shrink-0 flex items-center gap-1"
+                  data-testid="home-copy-render-code"
+                >
+                  {copiedTarget === 'render' ? <Check className="w-2.5 h-2.5" /> : <Copy className="w-2.5 h-2.5" />}
+                  {copiedTarget === 'render' ? 'OK' : 'COPY'}
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* Compact Current Map / Room Summary */}

@@ -324,19 +324,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
     }
   }, [fetchLanInfo, onPublicOriginChange]);
 
-  // Automatically fetch/start a public online link when the Host opens Create Lobby locally!
-  useEffect(() => {
-    if (
-      mode === 'create' &&
-      lanInfo?.isLocalRequest &&
-      !lanInfo.publicUrl &&
-      !startingTunnel &&
-      !autoTunnelAttemptedRef.current
-    ) {
-      autoTunnelAttemptedRef.current = true;
-      startOnlineTunnel();
-    }
-  }, [mode, lanInfo?.isLocalRequest, lanInfo?.publicUrl, startingTunnel, startOnlineTunnel]);
+  // Auto-tunnel disabled: use Localhost Code locally or Render Code on Render.
 
   const copyText = (text: string, field: 'code' | 'url' | 'lan') => {
     if (navigator.clipboard?.writeText) {
@@ -503,14 +491,27 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
             isFullPage ? 'max-w-[1440px] w-full mx-auto' : ''
           }`}
         >
-          {/* Online & Wi-Fi Invite Share Banner (Create Mode) */}
+          {/* Split Party Codes Banner: 1. Localhost Code & 2. Render Online Code (Create Mode) */}
           {mode === 'create' && (
             <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 bg-[#0f172a] border-2 border-[#253656] p-2.5">
-              {/* Room Code */}
-              <div className="md:col-span-3 flex flex-col justify-between bg-[#080d18] border border-[#24324d] p-2">
-                <span className="font-pixel text-[6.5px] text-[#38bdf8] tracking-widest">
-                  ROOM CODE
-                </span>
+              {/* 1. Localhost / Wi-Fi Code */}
+              <div
+                className={`md:col-span-4 flex flex-col justify-between bg-[#080d18] border p-2 ${
+                  lanInfo?.isLocalRequest ? 'border-cyan-400/70' : 'border-[#24324d]'
+                }`}
+                data-testid="localhost-code-card"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-pixel text-[6.5px] text-cyan-300 tracking-widest flex items-center gap-1">
+                    <Wifi className="w-3 h-3" />
+                    LOCALHOST CODE
+                  </span>
+                  {lanInfo?.isLocalRequest && (
+                    <span className="px-1 py-0.5 bg-cyan-950 border border-cyan-500/60 font-pixel text-[5px] text-cyan-200">
+                      ACTIVE
+                    </span>
+                  )}
+                </div>
                 <div className="flex items-center justify-between gap-2 mt-1">
                   <span
                     className="font-pixel text-[14px] sm:text-[15px] text-[#fde047] tracking-widest"
@@ -522,6 +523,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     type="button"
                     onClick={() => copyText(roomCode, 'code')}
                     className="pixel-btn px-2 py-1 font-pixel text-[6.5px] text-cyan-200 flex items-center gap-1"
+                    data-testid="copy-localhost-code"
                   >
                     {copiedField === 'code' ? (
                       <>
@@ -536,99 +538,87 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     )}
                   </button>
                 </div>
+                <span className="font-retro text-[12px] text-slate-400 truncate mt-1">
+                  {lanInviteUrl ? `WI-FI: ${lanInviteUrl}` : 'FOR LOCALHOST / SAME WI-FI'}
+                </span>
               </div>
 
-              {/* Online Public Invite Link (works anywhere off-Wi-Fi!) */}
-              <div className="md:col-span-6 flex flex-col justify-between bg-[#080d18] border border-[#24324d] p-2">
+              {/* 2. Render Online Code */}
+              <div
+                className={`md:col-span-5 flex flex-col justify-between bg-[#080d18] border p-2 ${
+                  !lanInfo?.isLocalRequest && shareInviteUrl ? 'border-emerald-400/70' : 'border-[#24324d]'
+                }`}
+                data-testid="render-code-card"
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <Globe className="w-3 h-3 text-emerald-400" />
                     <span className="font-pixel text-[6.5px] text-emerald-300 tracking-widest">
-                      {shareInviteUrl ? 'ONLINE INVITE LINK (ANY NETWORK)' : 'SHARE LINK'}
+                      RENDER CODE
                     </span>
                   </div>
-                  {lanInviteUrl && shareInviteUrl && (
-                    <button
-                      type="button"
-                      onClick={() => copyText(lanInviteUrl, 'lan')}
-                      className="font-retro text-[12px] text-slate-400 hover:text-cyan-200"
-                    >
-                      {copiedField === 'lan' ? 'WI-FI COPIED!' : 'COPY WI-FI'}
-                    </button>
+                  {!lanInfo?.isLocalRequest && shareInviteUrl ? (
+                    <span className="px-1 py-0.5 bg-emerald-950 border border-emerald-500/60 font-pixel text-[5px] text-emerald-200">
+                      LIVE
+                    </span>
+                  ) : (
+                    <span className="font-retro text-[12px] text-slate-400">
+                      NO TUNNEL NEEDED
+                    </span>
                   )}
                 </div>
 
-                {shareInviteUrl ? (
-                  <div className="flex items-center justify-between gap-2 mt-1">
-                    <span
-                      className="font-retro text-[14px] text-white truncate"
-                      data-testid="online-invite-url"
-                    >
-                      {shareInviteUrl}
-                    </span>
+                <div className="flex items-center justify-between gap-2 mt-1">
+                  <span
+                    className="font-pixel text-[14px] sm:text-[15px] text-[#fde047] tracking-widest"
+                    data-testid="render-room-code"
+                  >
+                    {roomCode || 'SHU-0001'}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => copyText(shareInviteUrl, 'url')}
-                      className="pixel-btn px-2.5 py-1 border-emerald-400 bg-[#0d2b20] font-pixel text-[6.5px] text-emerald-200 shrink-0 flex items-center gap-1"
-                      data-testid="copy-invite-link"
+                      onClick={() => copyText(roomCode, 'lan')}
+                      className="pixel-btn px-2 py-1 border-emerald-400 bg-[#0d2b20] font-pixel text-[6.5px] text-emerald-200 flex items-center gap-1"
+                      data-testid="copy-render-code"
                     >
-                      {copiedField === 'url' ? (
+                      {copiedField === 'lan' ? (
                         <>
                           <Check className="w-3 h-3 text-emerald-400" />
-                          COPIED
+                          OK
                         </>
                       ) : (
                         <>
-                          <Link2 className="w-3 h-3" />
-                          COPY LINK
+                          <Copy className="w-3 h-3" />
+                          COPY CODE
                         </>
                       )}
                     </button>
+                    {shareInviteUrl && (
+                      <button
+                        type="button"
+                        onClick={() => copyText(shareInviteUrl, 'url')}
+                        className="pixel-btn px-2 py-1 border-emerald-400 bg-[#0d2b20] font-pixel text-[6.5px] text-emerald-200 flex items-center gap-1"
+                        data-testid="copy-invite-link"
+                      >
+                        {copiedField === 'url' ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-400" />
+                            OK
+                          </>
+                        ) : (
+                          <>
+                            <Link2 className="w-3 h-3" />
+                            LINK
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
-                ) : (
-                  <div className="flex items-center justify-between gap-2 mt-1">
-                    <span className="font-retro text-[13.5px] text-slate-300 truncate">
-                      {tunnelMsg
-                        ? tunnelMsg
-                        : lanInviteUrl
-                          ? `WI-FI: ${lanInviteUrl}`
-                          : 'LOCALHOST ONLY'}
-                    </span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {lanInfo?.isLocalRequest && (
-                        <button
-                          type="button"
-                          disabled={startingTunnel}
-                          onClick={startOnlineTunnel}
-                          className="pixel-btn px-2.5 py-1 border-emerald-400 bg-[#0e2e24] hover:bg-[#144233] font-pixel text-[6.5px] text-emerald-200 flex items-center gap-1 disabled:opacity-60"
-                          data-testid="go-online-tunnel-btn"
-                        >
-                          <Globe className="w-3 h-3" />
-                          {startingTunnel ? 'STARTING...' : 'GO ONLINE'}
-                        </button>
-                      )}
-                      {lanInviteUrl && (
-                        <button
-                          type="button"
-                          onClick={() => copyText(lanInviteUrl, 'url')}
-                          className="pixel-btn px-2 py-1 font-pixel text-[6.5px] text-cyan-200 flex items-center gap-1"
-                        >
-                          {copiedField === 'url' ? (
-                            <>
-                              <Check className="w-3 h-3 text-emerald-400" />
-                              OK
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3 h-3" />
-                              WI-FI
-                            </>
-                          )}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
+                </div>
+                <span className="font-retro text-[12px] text-slate-400 truncate mt-1">
+                  {shareInviteUrl ? shareInviteUrl : 'FRIENDS OPEN YOUR RENDER URL & ENTER THIS CODE'}
+                </span>
               </div>
 
               {/* Lobby Roster Count */}
