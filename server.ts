@@ -1356,6 +1356,91 @@ async function startServer() {
     });
   });
 
+  // Per-username saved car tunes & customizations (in-memory + data/profiles.json)
+  const profilesDir = path.resolve(__dirname, 'data');
+  const profilesFile = path.join(profilesDir, 'profiles.json');
+  const savedProfiles = new Map<
+    string,
+    { customization: PlayerCarCustomization; updatedAt: number }
+  >();
+  try {
+    if (fs.existsSync(profilesFile)) {
+      const raw = fs.readFileSync(profilesFile, 'utf8');
+      const parsed = JSON.parse(raw) as Record<
+        string,
+        { customization: PlayerCarCustomization; updatedAt: number }
+      >;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (v && v.customization && typeof v.customization === 'object') {
+          savedProfiles.set(k, {
+            customization: v.customization,
+            updatedAt: Number(v.updatedAt) || Date.now(),
+          });
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt or unreadable profile cache on startup
+  }
+
+  let profileFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleProfileFlush = () => {
+    if (profileFlushTimer) return;
+    profileFlushTimer = setTimeout(() => {
+      profileFlushTimer = null;
+      try {
+        fs.mkdirSync(profilesDir, { recursive: true });
+        const obj: Record<string, { customization: PlayerCarCustomization; updatedAt: number }> = {};
+        for (const [k, v] of savedProfiles.entries()) {
+          obj[k] = v;
+        }
+        fs.writeFile(profilesFile, JSON.stringify(obj), () => {});
+      } catch {
+        // Ignore disk write failures on read-only filesystems
+      }
+    }, 600);
+  };
+
+  const normalizeProfileName = (raw: string): string =>
+    raw
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 14);
+
+  app.get('/api/profile/:name', (req, res) => {
+    const key = normalizeProfileName(req.params.name || '');
+    if (key.length < 2) {
+      res.json({ ok: false, profile: null });
+      return;
+    }
+    const found = savedProfiles.get(key) ?? null;
+    res.json({
+      ok: Boolean(found),
+      name: key,
+      profile: found,
+    });
+  });
+
+  app.put('/api/profile/:name', (req, res) => {
+    const key = normalizeProfileName(req.params.name || '');
+    if (key.length < 2) {
+      res.status(400).json({ ok: false, error: 'Username must be at least 2 characters.' });
+      return;
+    }
+    const body = req.body as { customization?: PlayerCarCustomization; updatedAt?: number } | undefined;
+    if (!body?.customization || typeof body.customization !== 'object') {
+      res.status(400).json({ ok: false, error: 'Missing customization payload.' });
+      return;
+    }
+    const updatedAt = Number(body.updatedAt) || Date.now();
+    savedProfiles.set(key, {
+      customization: body.customization,
+      updatedAt,
+    });
+    scheduleProfileFlush();
+    res.json({ ok: true, name: key, updatedAt });
+  });
+
   // Returns local Wi-Fi IP + public online URL + active public rooms!
   app.get('/api/lan-info', (req, res) => {
     const lanIp = getLocalLanIp();

@@ -136,34 +136,92 @@ function saveBestScore(score: number): void {
   }
 }
 
-function loadSavedCustomization(): PlayerCarCustomization {
-  try {
-    const raw = window.localStorage.getItem(CAR_BUILD_KEY);
-    if (!raw) return createDefaultCustomization('rx7_yellow');
-    const parsed = JSON.parse(raw) as Partial<PlayerCarCustomization>;
-    const allowedModel: PlayerCarModel =
-      parsed.model && ALL_CAR_MODELS.includes(parsed.model) ? parsed.model : 'rx7_yellow';
-    const base = createDefaultCustomization(allowedModel);
-    return {
-      ...base,
-      ...parsed,
-      model: base.model,
-      tuning: {
-        ...base.tuning,
-        ...(parsed.tuning ?? {}),
-        sliders: {
-          ...DEFAULT_TUNING_SLIDERS,
-          ...(parsed.tuning?.sliders ?? {}),
-        },
-      },
-    };
-  } catch {
-    return createDefaultCustomization('rx7_yellow');
-  }
+function normalizeProfileKey(name: string): string {
+  return name.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 14) || 'NIGHT_RUNNER';
 }
 
-function saveCustomization(build: PlayerCarCustomization): void {
+function getUserBuildKey(username: string): string {
+  return `${CAR_BUILD_KEY}_${normalizeProfileKey(username)}`;
+}
+
+function sanitizeParsedCustomization(parsed: Partial<PlayerCarCustomization>): PlayerCarCustomization {
+  const allowedModel: PlayerCarModel =
+    parsed.model && ALL_CAR_MODELS.includes(parsed.model) ? parsed.model : 'rx7_yellow';
+  const base = createDefaultCustomization(allowedModel);
+  return {
+    ...base,
+    ...parsed,
+    model: base.model,
+    tuning: {
+      ...base.tuning,
+      ...(parsed.tuning ?? {}),
+      sliders: {
+        ...DEFAULT_TUNING_SLIDERS,
+        ...(parsed.tuning?.sliders ?? {}),
+      },
+    },
+  };
+}
+
+function loadSavedCustomizationEntry(
+  username: string,
+  allowLegacyFallback: boolean
+): { build: PlayerCarCustomization; updatedAt: number; found: boolean } {
   try {
+    const userRaw = window.localStorage.getItem(getUserBuildKey(username));
+    if (userRaw) {
+      const parsed = JSON.parse(userRaw) as
+        | { customization?: Partial<PlayerCarCustomization>; updatedAt?: number }
+        | Partial<PlayerCarCustomization>;
+      const customObj =
+        parsed && typeof parsed === 'object' && 'customization' in parsed && parsed.customization
+          ? parsed.customization
+          : (parsed as Partial<PlayerCarCustomization>);
+      const updatedAt =
+        parsed && typeof parsed === 'object' && 'updatedAt' in parsed
+          ? Number(parsed.updatedAt) || 0
+          : 0;
+      return {
+        build: sanitizeParsedCustomization(customObj),
+        updatedAt,
+        found: true,
+      };
+    }
+    if (allowLegacyFallback) {
+      const legacyRaw = window.localStorage.getItem(CAR_BUILD_KEY);
+      if (legacyRaw) {
+        const parsed = JSON.parse(legacyRaw) as Partial<PlayerCarCustomization>;
+        return {
+          build: sanitizeParsedCustomization(parsed),
+          updatedAt: 0,
+          found: true,
+        };
+      }
+    }
+  } catch {
+    // Ignore storage failures
+  }
+  return {
+    build: createDefaultCustomization('rx7_yellow'),
+    updatedAt: 0,
+    found: false,
+  };
+}
+
+function loadSavedCustomization(username: string): PlayerCarCustomization {
+  return loadSavedCustomizationEntry(username, true).build;
+}
+
+function saveCustomization(
+  build: PlayerCarCustomization,
+  username: string,
+  updatedAt: number = Date.now()
+): void {
+  try {
+    window.localStorage.setItem(
+      getUserBuildKey(username),
+      JSON.stringify({ customization: build, updatedAt })
+    );
     window.localStorage.setItem(CAR_BUILD_KEY, JSON.stringify(build));
   } catch {
     // Ignore storage failures
@@ -212,7 +270,7 @@ export default function App() {
   const [roomCode, setRoomCode] = useState<string>(initialRoomParam || 'SHUTO-01');
   const [isHost, setIsHost] = useState<boolean>(!initialRoomParam);
   const [customization, setCustomization] = useState<PlayerCarCustomization>(() =>
-    loadSavedCustomization()
+    loadSavedCustomization(playerName)
   );
   const [roomSettings, setRoomSettings] = useState<RoomSettings>(() => ({
     ...DEFAULT_ROOM_SETTINGS,
@@ -427,9 +485,22 @@ export default function App() {
     soundRef.current?.setDrivingActive(phase === 'playing');
   }, [phase]);
 
+  const suppressServerProfilePushRef = useRef(false);
+  const profilePutTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     playerNameRef.current = playerName;
     saveDriverName(playerName);
+    const cleanName = normalizeProfileKey(playerName);
+    let localUpdatedAt = 0;
+    if (cleanName.length >= 2) {
+      const localEntry = loadSavedCustomizationEntry(cleanName, false);
+      localUpdatedAt = localEntry.updatedAt;
+      if (localEntry.found) {
+        suppressServerProfilePushRef.current = true;
+        setCustomization(localEntry.build);
+      }
+    }
     if (wsConnectedRef.current && !soloSetupOpenRef.current) {
       mpRef.current?.sendProfileUpdate(
         playerName,
@@ -437,6 +508,34 @@ export default function App() {
         customizationRef.current
       );
     }
+    if (cleanName.length < 2) return;
+    let cancelled = false;
+    const fetchTimer = window.setTimeout(() => {
+      fetch(`/api/profile/${encodeURIComponent(cleanName)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then(
+          (
+            data: {
+              ok?: boolean;
+              profile?: { customization?: Partial<PlayerCarCustomization>; updatedAt?: number } | null;
+            } | null
+          ) => {
+            if (cancelled || !data?.ok || !data.profile?.customization) return;
+            const serverUpdatedAt = Number(data.profile.updatedAt) || 0;
+            if (localUpdatedAt === 0 || serverUpdatedAt > localUpdatedAt) {
+              const sanitized = sanitizeParsedCustomization(data.profile.customization);
+              saveCustomization(sanitized, cleanName, serverUpdatedAt || Date.now());
+              suppressServerProfilePushRef.current = true;
+              setCustomization(sanitized);
+            }
+          }
+        )
+        .catch(() => {});
+    }, 280);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(fetchTimer);
+    };
   }, [playerName]);
 
   useEffect(() => {
@@ -458,7 +557,9 @@ export default function App() {
   useEffect(() => {
     customizationRef.current = customization;
     customDirtyRef.current = true;
-    saveCustomization(customization);
+    const activeUser = normalizeProfileKey(playerNameRef.current);
+    const nowTs = Date.now();
+    saveCustomization(customization, activeUser, nowTs);
     soundRef.current?.setCarModel(customization.model);
     if (wsConnectedRef.current && !soloSetupOpenRef.current) {
       mpRef.current?.sendProfileUpdate(
@@ -466,6 +567,26 @@ export default function App() {
         customization.model,
         customization
       );
+    }
+    if (suppressServerProfilePushRef.current) {
+      suppressServerProfilePushRef.current = false;
+      return;
+    }
+    if (activeUser.length >= 2) {
+      if (profilePutTimerRef.current !== null) {
+        window.clearTimeout(profilePutTimerRef.current);
+      }
+      profilePutTimerRef.current = window.setTimeout(() => {
+        profilePutTimerRef.current = null;
+        fetch(`/api/profile/${encodeURIComponent(activeUser)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customization: customizationRef.current,
+            updatedAt: nowTs,
+          }),
+        }).catch(() => {});
+      }, 450);
     }
   }, [customization]);
 
