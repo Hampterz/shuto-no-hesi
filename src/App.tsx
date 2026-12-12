@@ -306,6 +306,7 @@ export default function App() {
   const [showroomAutoSpin, setShowroomAutoSpin] = useState<boolean>(true);
   const [lobbyError, setLobbyError] = useState<string>('');
   const [lobbyRacers, setLobbyRacers] = useState<RemoteRacerState[]>([]);
+  const bestScoreRef = useRef<number>(loadBestScore());
 
   const [hud, setHud] = useState<HudSnapshot>(() => ({
     speedKmh: 182,
@@ -487,16 +488,19 @@ export default function App() {
 
   const suppressServerProfilePushRef = useRef(false);
   const profilePutTimerRef = useRef<number | null>(null);
+  const lastProfileNameLoadedRef = useRef<string>(normalizeProfileKey(playerName));
 
   useEffect(() => {
     playerNameRef.current = playerName;
     saveDriverName(playerName);
     const cleanName = normalizeProfileKey(playerName);
+    const switchedUser = cleanName !== lastProfileNameLoadedRef.current;
+    lastProfileNameLoadedRef.current = cleanName;
     let localUpdatedAt = 0;
     if (cleanName.length >= 2) {
       const localEntry = loadSavedCustomizationEntry(cleanName, false);
       localUpdatedAt = localEntry.updatedAt;
-      if (localEntry.found) {
+      if (switchedUser && localEntry.found) {
         suppressServerProfilePushRef.current = true;
         setCustomization(localEntry.build);
       }
@@ -1464,7 +1468,7 @@ export default function App() {
       // advances by the full real elapsed wall-clock `dt`.
       if (!scene.isSoftwareGl && targetFps < 165) {
         const minFrameMs = 1000 / targetFps;
-        if (now - lastTime < minFrameMs - 0.5) {
+        if (now - lastTime < minFrameMs - 2.5) {
           frameId = requestAnimationFrame(tick);
           return;
         }
@@ -1986,7 +1990,8 @@ export default function App() {
       if (now - lastHudPush >= 80) {
         lastHudPush = now;
         const lb = buildLeaderboard();
-        if (scoring.bestScore > loadBestScore()) {
+        if (scoring.bestScore > bestScoreRef.current) {
+          bestScoreRef.current = scoring.bestScore;
           saveBestScore(scoring.bestScore);
         }
         const shoulderPenaltyActive =

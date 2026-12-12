@@ -2324,9 +2324,9 @@ export class ShutoScene {
 
       const frameSlot = this.mirrorFrameCounter++;
       const needsPrime = !this.mirrorsPrimed;
-      const renderThisFrame = needsPrime || !this.isSoftwareGl || frameSlot % 2 === 0;
+      const renderThisFrame = needsPrime || frameSlot % 2 === 0;
       if (renderThisFrame) {
-        const mirrorIdx = (this.isSoftwareGl ? Math.floor(frameSlot / 2) : frameSlot) % 3;
+        const mirrorIdx = Math.floor(frameSlot / 2) % 3;
         const hidden = this.mirrorHiddenObjects;
         hidden.length = 0;
 
