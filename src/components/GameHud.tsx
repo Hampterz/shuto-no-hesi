@@ -305,36 +305,62 @@ export const GameHud: React.FC<GameHudProps> = ({
 
                 {/* Escalating Wanted Heat Stars (AI Cops & Robbers) */}
                 {isAiCopsRobbers && (
-                  <div className="flex items-center justify-between mt-1 pt-1 border-t border-white/10">
-                    <span className="font-pixel text-[6px] text-amber-300 tracking-wider">
-                      {hud.settings.aiCopHeatMode === 'static' ? 'STATIC PATROL' : 'WANTED HEAT'}
-                    </span>
-                    <div className="flex items-center gap-1" data-testid="wanted-heat-stars">
-                      {Array.from({ length: 5 }).map((_, idx) => (
-                        <span
-                          key={idx}
-                          className={`font-pixel text-[8px] ${
-                            idx < heatLevel
-                              ? heatLevel >= 4
-                                ? 'text-rose-400 animate-pulse'
-                                : 'text-[#fde047]'
-                              : 'text-slate-600'
-                          }`}
-                        >
-                          ★
-                        </span>
-                      ))}
+                  <div className="mt-1 pt-1 border-t border-white/10 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-pixel text-[6px] text-amber-300 tracking-wider flex items-center gap-1">
+                        {hud.settings.aiCopHeatMode === 'static'
+                          ? 'STATIC PATROL'
+                          : hud.copsRobbers.heatCooling
+                            ? 'COOLING HEAT'
+                            : 'WANTED HEAT'}
+                      </span>
+                      <div className="flex items-center gap-1" data-testid="wanted-heat-stars">
+                        {Array.from({ length: 5 }).map((_, idx) => (
+                          <span
+                            key={idx}
+                            className={`font-pixel text-[8px] ${
+                              idx < heatLevel
+                                ? heatLevel >= 4
+                                  ? 'text-rose-400 animate-pulse'
+                                  : 'text-[#fde047]'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            ★
+                          </span>
+                        ))}
+                      </div>
                     </div>
+                    {hud.settings.aiCopHeatMode !== 'static' && (
+                      <div className="w-full h-1 bg-[#060912] border border-white/15">
+                        <div
+                          className={`h-full transition-all duration-150 ${
+                            hud.copsRobbers.heatCooling
+                              ? 'bg-cyan-400'
+                              : heatLevel >= 4
+                                ? 'bg-rose-500'
+                                : 'bg-amber-400'
+                          }`}
+                          style={{
+                            width: `${Math.max(4, Math.min(100, Math.round((hud.copsRobbers.heatProgress ?? 0) * 100)))}%`,
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {hud.copsRobbers.heliActive && (
                   <div
-                    className="mt-1 px-1.5 py-0.5 bg-rose-950/90 border border-rose-400 font-pixel text-[5.5px] text-rose-200 flex items-center justify-between animate-pulse"
+                    className={`mt-1 px-1.5 py-0.5 border font-pixel text-[5.5px] flex items-center justify-between ${
+                      hud.copsRobbers.heliLockedOn
+                        ? 'bg-rose-950/95 border-rose-400 text-rose-100 animate-pulse'
+                        : 'bg-sky-950/85 border-sky-400/80 text-sky-200'
+                    }`}
                     data-testid="heli-spotlight-badge"
                   >
-                    <span>CHOPPER SPOTLIGHT</span>
-                    <span>DODGE BEAM!</span>
+                    <span>{hud.copsRobbers.heliLockedOn ? 'SPOTLIGHT LOCKED!' : 'CHOPPER TRACKING'}</span>
+                    <span>{hud.copsRobbers.heliLockedOn ? 'DRAINING HP!' : 'BOOST TO SHAKE'}</span>
                   </div>
                 )}
 
@@ -353,7 +379,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                         hp > 60 ? 'bg-emerald-400' : hp > 30 ? 'bg-amber-400' : 'bg-rose-500';
                       const statusLabel = hud.copsRobbers.isSpectating
                         ? 'SPECTATING'
-                        : dist < 16
+                        : dist < 9
                           ? `BOXED IN! ${dist}M`
                           : dist < 48
                             ? `PURSUED · ${dist}M`
@@ -363,7 +389,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                       return (
                         <>
                           <div className="flex justify-between font-pixel text-[6px] mb-0.5">
-                            <span className={dist < 16 ? 'text-rose-300 animate-pulse' : 'text-amber-200'}>
+                            <span className={dist < 9 ? 'text-rose-300 animate-pulse' : 'text-amber-200'}>
                               ESCAPE HP · {statusLabel}
                             </span>
                             <span className="text-white tabular-nums">{hp}%</span>
@@ -487,27 +513,29 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {/* Cops & Robbers PvP Headstart Countdown Banner */}
-          {isCopsRobbersPvp && hud.copsRobbers.headstartRemainingSec > 0 && (
+          {/* Cops & Robbers Headstart Countdown Banner (AI Patrol 8s + PvP 10s) */}
+          {isCopsRobbers && hud.copsRobbers.headstartRemainingSec > 0 && (
             <div
-              className={`pixel-panel px-4 py-2 border-2 text-center ${
+              className={`pixel-panel px-4 py-1.5 border-2 text-center ${
                 hud.role === 'cop'
                   ? 'border-sky-400 bg-[#0b1d38]/95'
                   : 'border-amber-400 bg-[#2a170a]/95'
               }`}
               data-testid="pvp-headstart-banner"
             >
-              <div className="font-pixel text-[9px] text-white tracking-wider">
+              <div className="font-pixel text-[8.5px] text-white tracking-wider">
                 {hud.role === 'cop'
                   ? `COP LAUNCH HOLD — ${Math.ceil(hud.copsRobbers.headstartRemainingSec)}S`
                   : `ROBBER HEADSTART — ${Math.ceil(hud.copsRobbers.headstartRemainingSec)}S`}
               </div>
-              <div className="font-retro text-[13px] text-cyan-200 leading-none mt-1">
+              <div className="font-retro text-[12px] text-cyan-200 leading-none mt-0.5">
                 {hud.role === 'cop'
                   ? 'EMP [E] & PIT RAM [R] READY ON LAUNCH!'
-                  : hud.settings.pvpCaughtMode === 'spectate'
-                    ? 'FLOOR IT! CAUGHT ROBBERS ENTER SPECTATOR CAM!'
-                    : 'FLOOR IT! CAUGHT ROBBERS SWITCH TO COP!'}
+                  : isAiCopsRobbers
+                    ? 'FLOOR IT! KEISHICHO UNITS LAUNCH IN FORMATION SOON!'
+                    : hud.settings.pvpCaughtMode === 'spectate'
+                      ? 'FLOOR IT! CAUGHT ROBBERS ENTER SPECTATOR CAM!'
+                      : 'FLOOR IT! CAUGHT ROBBERS SWITCH TO COP!'}
               </div>
             </div>
           )}
@@ -586,14 +614,14 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {/* Event Banner */}
+          {/* Compact Non-Blocking Event Notification */}
           {hud.bannerVisible && hud.bannerTitle && (
-            <div className="pixel-panel px-3.5 py-1.5 bg-[#090e1c]/92 border-[#38bdf8]/80 text-center">
-              <div className="font-pixel text-[9px] text-[#fde047] tracking-wider">
+            <div className="pixel-panel px-2.5 py-1 bg-[#090e1c]/88 border-[#38bdf8]/75 text-center max-w-[330px]">
+              <div className="font-pixel text-[7.5px] text-[#fde047] tracking-wider truncate">
                 {hud.bannerTitle}
               </div>
               {hud.bannerSub && (
-                <div className="font-retro text-[13px] text-cyan-200 leading-none mt-0.5">
+                <div className="font-retro text-[11px] text-cyan-200 leading-none mt-0.5 truncate">
                   {hud.bannerSub}
                 </div>
               )}

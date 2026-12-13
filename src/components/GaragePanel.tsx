@@ -250,7 +250,7 @@ export const GaragePanel: React.FC<GaragePanelProps> = ({
     return subscribeGlbModelLoadStatus(activeGlbKey, setGlbLoadState);
   }, [activeGlbKey]);
 
-  const activePreset = PLAYER_CAR_PRESETS[customization.model] ?? PLAYER_CAR_PRESETS.rx7_yellow;
+  const activePreset = PLAYER_CAR_PRESETS[customization.model] ?? PLAYER_CAR_PRESETS.jdm_sport_99;
   const activeTuning = customization.tuning ?? createDefaultTuning();
   const activeSliders: ForzaTuningSliders = {
     ...DEFAULT_TUNING_SLIDERS,

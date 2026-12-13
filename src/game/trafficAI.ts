@@ -5,7 +5,7 @@ import {
   getSafeLaneRangeAtZ,
   isLaneBlockedByRoadHazard,
 } from './roadLayout';
-import { getNpcMass, getRotatedNpcExtents } from './physics';
+import { getNpcMass, getRotatedNpcExtents, isImmovableHeavyVehicle } from './physics';
 import {
   HIGHWAY_CONFIG,
   MapId,
@@ -1108,30 +1108,30 @@ export function stepTrafficAI(
         (src) => npc.z >= src.z + 4 && npc.z <= src.z + 44 && Math.abs(npc.x - src.x) < 1.95
       );
 
-    // Police Siren Local Clearance Radius (stronger than normal player headlights: ~56m ahead, ~4.2m lateral, high compliance!)
+    // Police Siren Local Clearance Radius (~78m ahead, ~4.6m lateral, rapid pull-over response!)
     const sirenSources = options?.sirenSources ?? [];
     const hitBySiren =
       sirenSources.length > 0 &&
       sirenSources.some((src) => {
         const dz = npc.z - src.z;
         const dx = Math.abs(npc.x - src.x);
-        return dz >= -5 && dz <= 56 && dx <= 4.2;
+        return dz >= -6 && dz <= 78 && dx <= 4.6;
       });
 
     if (
       (hitByHighBeam || hitBySiren) &&
       (npc.yieldEvalCooldown ?? 0) <= 0 &&
       !mustMergeInward &&
-      (hitBySiren ? npc.type !== 'semi_truck' && npc.type !== 'bus' : !isHeavyVehicle(npc.type)) &&
+      (hitBySiren ? !isImmovableHeavyVehicle(npc.type) : !isHeavyVehicle(npc.type)) &&
       npc.lane === npc.targetLane &&
       npc.signalDir === 0
     ) {
       const driverCompliance = hitBySiren
         ? npc.driverKind === 'street_racer'
-          ? 0.62
+          ? 0.78
           : npc.driverKind === 'speeder'
-            ? 0.80
-            : 0.94
+            ? 0.90
+            : 0.96
         : npc.driverKind === 'street_racer'
           ? 0.18
           : npc.driverKind === 'speeder'
@@ -1143,7 +1143,6 @@ export function stepTrafficAI(
       if (willingness <= driverCompliance) {
         let yieldDirs: number[];
         if (hitBySiren) {
-          // Prefer moving AWAY from the approaching cop cruiser's lateral X!
           const nearestSiren = sirenSources.reduce((best, s) =>
             Math.hypot(s.x - npc.x, s.z - npc.z) < Math.hypot(best.x - npc.x, best.z - npc.z) ? s : best
           );
@@ -1158,12 +1157,12 @@ export function stepTrafficAI(
             dest <= safeMaxLane &&
             !isLaneBlockedByRoadHazard(dest, npc.z, 135, mapId, hazardOpts) &&
             !hasUnpassableWallRisk(traffic.npcs, dest, npc.z, safeMinLane, safeMaxLane, npc.id, 15) &&
-            isLaneClearAtZ(traffic.npcs, dest, npc.z, hitBySiren ? 11 : 13, npc.id)
+            isLaneClearAtZ(traffic.npcs, dest, npc.z, hitBySiren ? 9 : 13, npc.id)
           ) {
             npc.signalDir = dir as -1 | 1;
-            npc.signalTimer = hitBySiren ? 0.18 + rand() * 0.08 : 0.42 + rand() * 0.18;
-            npc.laneChangeCooldown = hitBySiren ? 2.4 : 4.4;
-            npc.yieldEvalCooldown = hitBySiren ? 2.6 : 4.2;
+            npc.signalTimer = hitBySiren ? 0.06 + rand() * 0.06 : 0.42 + rand() * 0.18;
+            npc.laneChangeCooldown = hitBySiren ? 1.8 : 4.4;
+            npc.yieldEvalCooldown = hitBySiren ? 1.8 : 4.2;
             if (hitByHighBeam && !npc.yieldNotified) {
               npc.yieldNotified = true;
               yieldedNpcs.push(npc);
@@ -1298,11 +1297,15 @@ export function stepNpcChainCollisions(
         const absDz = Math.abs(dz);
         if (absDx >= minW || absDz >= minL) continue;
 
+        const heavyA = isImmovableHeavyVehicle(a.type);
+        const heavyB = isImmovableHeavyVehicle(b.type);
+        if (heavyA && heavyB) continue;
+
         const massA = getNpcMass(a.type);
         const massB = getNpcMass(b.type);
         const totalMass = massA + massB;
-        const shareA = massB / totalMass; // lighter car moves more
-        const shareB = massA / totalMass;
+        const shareA = heavyA ? 0 : heavyB ? 1 : massB / totalMass;
+        const shareB = heavyB ? 0 : heavyA ? 1 : massA / totalMass;
 
         const penX = minW - absDx;
         const penZ = minL - absDz;
@@ -1310,17 +1313,18 @@ export function stepNpcChainCollisions(
         if (penX <= penZ * 1.15) {
           const dirX = dx >= 0 ? 1 : -1;
           const overlapX = penX + 0.04;
-          a.x -= dirX * overlapX * shareA;
-          b.x += dirX * overlapX * shareB;
+          if (!heavyA) a.x -= dirX * overlapX * shareA;
+          if (!heavyB) b.x += dirX * overlapX * shareB;
         } else {
           const dirZ = dz >= 0 ? 1 : -1;
           const overlapZ = penZ + 0.06;
-          a.z -= dirZ * overlapZ * shareA;
-          b.z += dirZ * overlapZ * shareB;
+          if (!heavyA) a.z -= dirZ * overlapZ * shareA;
+          if (!heavyB) b.z += dirZ * overlapZ * shareB;
         }
 
         // Clamp separated positions cleanly within guardrail walls AND outside physical road separators!
         for (const car of [a, b]) {
+          if (isImmovableHeavyVehicle(car.type)) continue;
           const extC = getRotatedNpcExtents(NPC_DIMENSIONS[car.type], car.yaw);
           const road = getRoadBoundsAtZ(car.z, mapId, hazardOpts);
           const boundMin = car.isOncoming ? -18.0 + extC.halfW + 0.14 : road.leftEdgeX + extC.halfW + 0.14;
@@ -1351,40 +1355,46 @@ export function stepNpcChainCollisions(
           const vzB = (b.isOncoming ? -b.speedKmh : b.speedKmh) * HIGHWAY_CONFIG.KMH_TO_MPS;
           const relSpeedMps = Math.hypot(vxA - vxB, vzA - vzB);
           const effectiveMass = (massA * massB) / totalMass;
-          const impactForce = relSpeedMps * effectiveMass; // e.g. 2 coupes colliding at 12 m/s -> 12 * 0.66 = 7.9
+          const impactForce = relSpeedMps * effectiveMass;
 
-          if (impactForce >= 3.2) {
-            const severity = Math.min(1.0, (impactForce - 2.6) / 14.0);
+          if (impactForce >= 3.6) {
+            const severity = Math.min(1.0, (impactForce - 3.0) / 16.0);
             const dirX = dx >= 0 ? 1 : -1;
 
-            // Transfer portion of striker's kinetic momentum into struck car (damping striker!)
             if (aCrashing && !bCrashing) {
-              const kickB = Math.min(11.0, Math.max(1.8, relSpeedMps * 0.55) * shareB * 1.5);
-              b.crashVx = (b.crashVx ?? 0) + dirX * kickB;
-              b.crashYawVel = (b.crashYawVel ?? 0) - dirX * Math.min(massB >= 7 ? 1.5 : 6.0, (1.1 + severity * 4.2) * shareB * 1.6);
-              b.crashSpinTimer = Math.max(b.crashSpinTimer ?? 0, Math.min(massB >= 7 ? 0.6 : 1.7, 0.45 + severity * 1.15));
-              if (severity >= 0.36) {
-                b.crashHazardTimer = Math.max(b.crashHazardTimer ?? 0, 3.6);
+              if (!heavyB) {
+                const kickB = Math.min(5.8, Math.max(1.2, relSpeedMps * 0.42) * shareB * 1.15);
+                b.crashVx = (b.crashVx ?? 0) + dirX * kickB;
+                b.crashYawVel = (b.crashYawVel ?? 0) - dirX * Math.min(3.4, (0.75 + severity * 2.5) * shareB * 1.2);
+                b.crashSpinTimer = Math.max(b.crashSpinTimer ?? 0, Math.min(1.15, 0.35 + severity * 0.75));
+                if (severity >= 0.4) {
+                  b.crashHazardTimer = Math.max(b.crashHazardTimer ?? 0, 3.2);
+                }
               }
-              a.crashVx = vxA * Math.max(0.22, 1 - shareA * 0.85);
-              a.speedKmh = Math.max(25, a.speedKmh * (1 - 0.35 * shareA));
+              if (!heavyA) {
+                a.crashVx = vxA * Math.max(0.22, 1 - shareA * 0.85);
+                a.speedKmh = Math.max(25, a.speedKmh * (1 - 0.35 * shareA));
+              }
               chainCrashes++;
             } else if (bCrashing && !aCrashing) {
-              const kickA = Math.min(11.0, Math.max(1.8, relSpeedMps * 0.55) * shareA * 1.5);
-              a.crashVx = (a.crashVx ?? 0) - dirX * kickA;
-              a.crashYawVel = (a.crashYawVel ?? 0) + dirX * Math.min(massA >= 7 ? 1.5 : 6.0, (1.1 + severity * 4.2) * shareA * 1.6);
-              a.crashSpinTimer = Math.max(a.crashSpinTimer ?? 0, Math.min(massA >= 7 ? 0.6 : 1.7, 0.45 + severity * 1.15));
-              if (severity >= 0.36) {
-                a.crashHazardTimer = Math.max(a.crashHazardTimer ?? 0, 3.6);
+              if (!heavyA) {
+                const kickA = Math.min(5.8, Math.max(1.2, relSpeedMps * 0.42) * shareA * 1.15);
+                a.crashVx = (a.crashVx ?? 0) - dirX * kickA;
+                a.crashYawVel = (a.crashYawVel ?? 0) + dirX * Math.min(3.4, (0.75 + severity * 2.5) * shareA * 1.2);
+                a.crashSpinTimer = Math.max(a.crashSpinTimer ?? 0, Math.min(1.15, 0.35 + severity * 0.75));
+                if (severity >= 0.4) {
+                  a.crashHazardTimer = Math.max(a.crashHazardTimer ?? 0, 3.2);
+                }
               }
-              b.crashVx = vxB * Math.max(0.22, 1 - shareB * 0.85);
-              b.speedKmh = Math.max(25, b.speedKmh * (1 - 0.35 * shareB));
+              if (!heavyB) {
+                b.crashVx = vxB * Math.max(0.22, 1 - shareB * 0.85);
+                b.speedKmh = Math.max(25, b.speedKmh * (1 - 0.35 * shareB));
+              }
               chainCrashes++;
-            } else {
-              // Both crashing: damp and deflect symmetrically by mass ratio
+            } else if (!heavyA && !heavyB) {
               const avgVx = (vxA * massA + vxB * massB) / totalMass;
-              a.crashVx = avgVx - dirX * Math.min(5.0, 2.5 * shareA);
-              b.crashVx = avgVx + dirX * Math.min(5.0, 2.5 * shareB);
+              a.crashVx = avgVx - dirX * Math.min(3.6, 1.8 * shareA);
+              b.crashVx = avgVx + dirX * Math.min(3.6, 1.8 * shareB);
             }
           }
         }

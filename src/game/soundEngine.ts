@@ -50,7 +50,7 @@ export class SoundEngine {
   private musicMuted = false;
   private running = false;
   private drivingActive = false;
-  private currentModel: PlayerCarModel = 'r32_blue';
+  private currentModel: PlayerCarModel = 'jdm_sport_99';
   private lastHazardTick = 0;
   private lastWhooshTime = 0;
   private lastBoostState = false;
@@ -567,7 +567,7 @@ export class SoundEngine {
       return;
     }
     const now = this.ctx.currentTime;
-    const preset = PLAYER_CAR_PRESETS[this.currentModel] ?? PLAYER_CAR_PRESETS.r32_blue;
+    const preset = PLAYER_CAR_PRESETS[this.currentModel] ?? PLAYER_CAR_PRESETS.jdm_sport_99;
     const speedKmh = options?.speedKmh ?? 190;
     this.currentSpeedRatio = Math.max(0, Math.min(1, (speedKmh - 120) / 180));
     this.inOverdrive = Boolean(options?.inOverdrive);
@@ -975,6 +975,26 @@ export class SoundEngine {
       g.connect(this.sfxGain);
       osc.start(t);
       osc.stop(t + 0.15);
+    });
+  }
+
+  public playHeliLockPing(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const tones = [1480, 1960];
+    tones.forEach((freq, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const t = now + idx * 0.085;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.09, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+      osc.connect(g);
+      g.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.08);
     });
   }
 

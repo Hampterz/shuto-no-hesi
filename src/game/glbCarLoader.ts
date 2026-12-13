@@ -520,6 +520,144 @@ function splitMeshGeometryLeftRight(
   };
 }
 
+interface MeshComponentPartition {
+  triCount: number;
+  srcPos: Float32Array;
+  srcNorm: Float32Array | null;
+  srcUv: Float32Array | null;
+  normPos: Float32Array;
+  normNorm: Float32Array | null;
+  components: Array<{
+    triIndices: number[];
+    box: THREE.Box3;
+    center: THREE.Vector3;
+    size: THREE.Vector3;
+  }>;
+}
+
+/**
+ * Splits a merged GLB mesh into vertex-connected triangle components while keeping
+ * both original local-space buffers (for kept chassis parts) and normRoot-space buffers
+ * (for wheel extraction and straightening).
+ */
+function partitionMeshConnectedComponents(
+  mesh: THREE.Mesh,
+  normRoot: THREE.Object3D
+): MeshComponentPartition | null {
+  normRoot.updateMatrixWorld(true);
+  const srcGeo = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+  const posAttr = srcGeo.getAttribute('position') as THREE.BufferAttribute | undefined;
+  if (!posAttr || posAttr.count < 3) {
+    srcGeo.dispose();
+    return null;
+  }
+  const normAttr = srcGeo.getAttribute('normal') as THREE.BufferAttribute | undefined;
+  const uvAttr = srcGeo.getAttribute('uv') as THREE.BufferAttribute | undefined;
+
+  const vertCount = posAttr.count;
+  const triCount = Math.floor(vertCount / 3);
+  const srcPos = new Float32Array(vertCount * 3);
+  const srcNorm = normAttr ? new Float32Array(vertCount * 3) : null;
+  const srcUv = uvAttr ? new Float32Array(vertCount * 2) : null;
+  const normPos = new Float32Array(vertCount * 3);
+  const normNorm = normAttr ? new Float32Array(vertCount * 3) : null;
+
+  const invRoot = new THREE.Matrix4().copy(normRoot.matrixWorld).invert();
+  const toNorm = new THREE.Matrix4().multiplyMatrices(invRoot, mesh.matrixWorld);
+  const normMat = new THREE.Matrix3().getNormalMatrix(toNorm);
+
+  const vTmp = new THREE.Vector3();
+  const nTmp = new THREE.Vector3();
+  const parent = new Int32Array(vertCount).fill(-1);
+  const find = (x: number): number => (parent[x] < 0 ? x : (parent[x] = find(parent[x])));
+  const unite = (a: number, b: number) => {
+    let ra = find(a);
+    let rb = find(b);
+    if (ra === rb) return;
+    if (parent[ra] > parent[rb]) {
+      const t = ra;
+      ra = rb;
+      rb = t;
+    }
+    parent[ra] += parent[rb];
+    parent[rb] = ra;
+  };
+
+  const spatialMap = new Map<string, number>();
+  for (let i = 0; i < vertCount; i++) {
+    const sx = posAttr.getX(i);
+    const sy = posAttr.getY(i);
+    const sz = posAttr.getZ(i);
+    srcPos[i * 3] = sx;
+    srcPos[i * 3 + 1] = sy;
+    srcPos[i * 3 + 2] = sz;
+
+    vTmp.set(sx, sy, sz).applyMatrix4(toNorm);
+    normPos[i * 3] = vTmp.x;
+    normPos[i * 3 + 1] = vTmp.y;
+    normPos[i * 3 + 2] = vTmp.z;
+
+    const k = `${Math.round(vTmp.x * 1000)},${Math.round(vTmp.y * 1000)},${Math.round(vTmp.z * 1000)}`;
+    const first = spatialMap.get(k);
+    if (first === undefined) {
+      spatialMap.set(k, i);
+    } else {
+      unite(i, first);
+    }
+
+    if (normAttr && srcNorm && normNorm) {
+      const nx = normAttr.getX(i);
+      const ny = normAttr.getY(i);
+      const nz = normAttr.getZ(i);
+      srcNorm[i * 3] = nx;
+      srcNorm[i * 3 + 1] = ny;
+      srcNorm[i * 3 + 2] = nz;
+      nTmp.set(nx, ny, nz).applyMatrix3(normMat).normalize();
+      normNorm[i * 3] = nTmp.x;
+      normNorm[i * 3 + 1] = nTmp.y;
+      normNorm[i * 3 + 2] = nTmp.z;
+    }
+    if (uvAttr && srcUv) {
+      srcUv[i * 2] = uvAttr.getX(i);
+      srcUv[i * 2 + 1] = uvAttr.getY(i);
+    }
+  }
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = t * 3;
+    unite(i0, i0 + 1);
+    unite(i0, i0 + 2);
+  }
+
+  const compMap = new Map<number, { triIndices: number[]; box: THREE.Box3 }>();
+  for (let t = 0; t < triCount; t++) {
+    const r = find(t * 3);
+    let comp = compMap.get(r);
+    if (!comp) {
+      comp = { triIndices: [], box: new THREE.Box3() };
+      compMap.set(r, comp);
+    }
+    comp.triIndices.push(t);
+    for (let k = 0; k < 3; k++) {
+      const vi = t * 3 + k;
+      vTmp.set(normPos[vi * 3], normPos[vi * 3 + 1], normPos[vi * 3 + 2]);
+      comp.box.expandByPoint(vTmp);
+    }
+  }
+
+  srcGeo.dispose();
+
+  const components = Array.from(compMap.values()).map((c) => {
+    const center = new THREE.Vector3();
+    const size = new THREE.Vector3();
+    c.box.getCenter(center);
+    c.box.getSize(size);
+    return { triIndices: c.triIndices, box: c.box, center, size };
+  });
+
+  return { triCount, srcPos, srcNorm, srcUv, normPos, normNorm, components };
+}
+
 /**
  * Splits a single merged tire mesh (such as low-poly-car.glb's `tire__0`)
  * into 4 independent corner wheel meshes centered on each wheel's axle centroid.
@@ -707,6 +845,22 @@ function getFloorGroundingMinY(
       if (obj instanceof THREE.Mesh && /^tire/i.test(obj.name)) {
         const b = new THREE.Box3().setFromObject(obj);
         if (Number.isFinite(b.min.y)) lowestWheelMinY = Math.min(lowestWheelMinY, b.min.y);
+      }
+    });
+  } else if (spec.family === 'rx7') {
+    normRoot.traverse((obj) => {
+      if (
+        obj instanceof THREE.Mesh &&
+        getMeshMaterialNames(obj).some((n) => n.toLowerCase() === 'material_7')
+      ) {
+        const part = partitionMeshConnectedComponents(obj, normRoot);
+        if (part) {
+          for (const c of part.components) {
+            if (c.triIndices.length >= 40 && c.size.y > 0.35) {
+              lowestWheelMinY = Math.min(lowestWheelMinY, c.box.min.y);
+            }
+          }
+        }
       }
     });
   }
@@ -947,6 +1101,244 @@ function extractWheelsForModel(
       } else {
         attachCornerMeshes(bucket.map((b) => b.mesh), [], i < 2);
       }
+    }
+    return wheels;
+  }
+
+  if (spec.family === 'rx7') {
+    // Low Poly RX-7 merges wheels, brakes, and body trim by material AND bakes ~39° steering onto the front wheels.
+    // Partition wheel/brake meshes into connected components, un-steer each corner via minimal tire lateral width,
+    // and attach each straightened wheel + rotor + caliper assembly to independent spin/steer pivots.
+    let tireMesh: THREE.Mesh | null = null;
+    const wheelCandidateMeshes: THREE.Mesh[] = [];
+    const wheelMatSet = new Set([
+      'material_6',
+      'material_7',
+      'material_8',
+      'material_9',
+      'material_0',
+      'material_1',
+      'material_19',
+    ]);
+
+    raw.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const matNames = getMeshMaterialNames(obj).map((n) => n.toLowerCase());
+      if (matNames.some((n) => wheelMatSet.has(n))) {
+        wheelCandidateMeshes.push(obj);
+        if (!tireMesh && matNames.includes('material_7')) {
+          tireMesh = obj;
+        }
+      }
+    });
+
+    if (!tireMesh) return [];
+    const tirePartition = partitionMeshConnectedComponents(tireMesh, normRoot);
+    if (!tirePartition) return [];
+
+    const tireComps = tirePartition.components.filter(
+      (c) => c.triIndices.length >= 40 && c.size.y > 0.35 && c.size.y < 1.15
+    );
+    if (tireComps.length !== 4) return [];
+
+    interface Rx7Corner {
+      cx: number;
+      cy: number;
+      cz: number;
+      radius: number;
+      isFront: boolean;
+      thetaStraight: number;
+      spinRoot: THREE.Group;
+      caliperRoot: THREE.Group;
+    }
+
+    const corners: Rx7Corner[] = tireComps.map((tc) => {
+      const cx = tc.center.x;
+      const cy = (tc.box.min.y + tc.box.max.y) * 0.5;
+      const cz = tc.center.z;
+      const radius = Math.max(0.24, tc.size.y * 0.5);
+
+      // Scan yaw angles [-60°, +60°] to find exact rotation that aligns the tire tread straight along Z
+      let bestTheta = 0;
+      let minWidth = Infinity;
+      const stepRad = (0.25 * Math.PI) / 180;
+      const maxRad = (60 * Math.PI) / 180;
+      for (let theta = -maxRad; theta <= maxRad + 1e-6; theta += stepRad) {
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+        let minX = Infinity;
+        let maxX = -Infinity;
+        for (const tIdx of tc.triIndices) {
+          for (let k = 0; k < 3; k++) {
+            const vi = tIdx * 3 + k;
+            const lx = tirePartition.normPos[vi * 3] - cx;
+            const lz = tirePartition.normPos[vi * 3 + 2] - cz;
+            const rx = lx * cosT + lz * sinT;
+            if (rx < minX) minX = rx;
+            if (rx > maxX) maxX = rx;
+          }
+        }
+        const width = maxX - minX;
+        if (width < minWidth) {
+          minWidth = width;
+          bestTheta = theta;
+        }
+      }
+
+      return {
+        cx,
+        cy,
+        cz,
+        radius,
+        isFront: cz < 0,
+        thetaStraight: Math.abs(bestTheta) < 0.02 ? 0 : bestTheta,
+        spinRoot: new THREE.Group(),
+        caliperRoot: new THREE.Group(),
+      };
+    });
+
+    for (const mesh of wheelCandidateMeshes) {
+      const matNames = getMeshMaterialNames(mesh).map((n) => n.toLowerCase());
+      const isTireMesh = matNames.includes('material_7');
+      const isCaliperMesh = matNames.includes('material_1') || matNames.includes('material_19');
+      const part = isTireMesh ? tirePartition : partitionMeshConnectedComponents(mesh, normRoot);
+      if (!part) continue;
+
+      const extractedTris = new Set<number>();
+      const cornerBuckets: number[][] = corners.map(() => []);
+
+      for (const comp of part.components) {
+        if (isTireMesh && comp.triIndices.length < 40) continue;
+        const maxDim = Math.max(comp.size.x, comp.size.y, comp.size.z);
+        let matchedIdx = -1;
+        let bestDist = Infinity;
+        for (let ci = 0; ci < corners.length; ci++) {
+          const corner = corners[ci];
+          if (maxDim > corner.radius * 2.45) continue;
+          const dx = comp.center.x - corner.cx;
+          const dy = comp.center.y - corner.cy;
+          const dz = comp.center.z - corner.cz;
+          const dist = Math.hypot(dx, dy, dz);
+          if (dist <= corner.radius * 0.62 && dist < bestDist) {
+            bestDist = dist;
+            matchedIdx = ci;
+          }
+        }
+        if (matchedIdx >= 0) {
+          for (const tIdx of comp.triIndices) {
+            extractedTris.add(tIdx);
+            cornerBuckets[matchedIdx].push(tIdx);
+          }
+        }
+      }
+
+      if (extractedTris.size === 0) continue;
+
+      // Build straightened corner sub-meshes (centered on wheel axle and rotated by thetaStraight)
+      for (let ci = 0; ci < corners.length; ci++) {
+        const triList = cornerBuckets[ci];
+        if (triList.length === 0) continue;
+        const corner = corners[ci];
+        const cosT = Math.cos(corner.thetaStraight);
+        const sinT = Math.sin(corner.thetaStraight);
+        const vCount = triList.length * 3;
+        const posOut = new Float32Array(vCount * 3);
+        const normOut = part.normNorm ? new Float32Array(vCount * 3) : null;
+        const uvOut = part.srcUv ? new Float32Array(vCount * 2) : null;
+
+        let cursor = 0;
+        for (const tIdx of triList) {
+          for (let k = 0; k < 3; k++) {
+            const vi = tIdx * 3 + k;
+            const lx = part.normPos[vi * 3] - corner.cx;
+            const ly = part.normPos[vi * 3 + 1] - corner.cy;
+            const lz = part.normPos[vi * 3 + 2] - corner.cz;
+            posOut[cursor * 3] = lx * cosT + lz * sinT;
+            posOut[cursor * 3 + 1] = ly;
+            posOut[cursor * 3 + 2] = -lx * sinT + lz * cosT;
+
+            if (part.normNorm && normOut) {
+              const nx = part.normNorm[vi * 3];
+              const ny = part.normNorm[vi * 3 + 1];
+              const nz = part.normNorm[vi * 3 + 2];
+              normOut[cursor * 3] = nx * cosT + nz * sinT;
+              normOut[cursor * 3 + 1] = ny;
+              normOut[cursor * 3 + 2] = -nx * sinT + nz * cosT;
+            }
+            if (part.srcUv && uvOut) {
+              uvOut[cursor * 2] = part.srcUv[vi * 2];
+              uvOut[cursor * 2 + 1] = part.srcUv[vi * 2 + 1];
+            }
+            cursor++;
+          }
+        }
+
+        const wGeo = new THREE.BufferGeometry();
+        wGeo.setAttribute('position', new THREE.BufferAttribute(posOut, 3));
+        if (normOut) wGeo.setAttribute('normal', new THREE.BufferAttribute(normOut, 3));
+        if (uvOut) wGeo.setAttribute('uv', new THREE.BufferAttribute(uvOut, 2));
+        wGeo.computeBoundingBox();
+        wGeo.computeBoundingSphere();
+
+        const wMesh = new THREE.Mesh(wGeo, mesh.material);
+        wMesh.name = `${mesh.name}_Wheel_${ci}`;
+        wMesh.castShadow = true;
+        if (isCaliperMesh) {
+          corner.caliperRoot.add(wMesh);
+        } else {
+          corner.spinRoot.add(wMesh);
+        }
+      }
+
+      // Rebuild remaining non-wheel triangles on the original body mesh in original local coordinates
+      const keptTriCount = part.triCount - extractedTris.size;
+      if (keptTriCount <= 0) {
+        mesh.removeFromParent();
+      } else {
+        const keepPos = new Float32Array(keptTriCount * 9);
+        const keepNorm = part.srcNorm ? new Float32Array(keptTriCount * 9) : null;
+        const keepUv = part.srcUv ? new Float32Array(keptTriCount * 6) : null;
+        let kCursor = 0;
+        for (let t = 0; t < part.triCount; t++) {
+          if (extractedTris.has(t)) continue;
+          for (let k = 0; k < 3; k++) {
+            const vi = t * 3 + k;
+            keepPos[kCursor * 3] = part.srcPos[vi * 3];
+            keepPos[kCursor * 3 + 1] = part.srcPos[vi * 3 + 1];
+            keepPos[kCursor * 3 + 2] = part.srcPos[vi * 3 + 2];
+            if (part.srcNorm && keepNorm) {
+              keepNorm[kCursor * 3] = part.srcNorm[vi * 3];
+              keepNorm[kCursor * 3 + 1] = part.srcNorm[vi * 3 + 1];
+              keepNorm[kCursor * 3 + 2] = part.srcNorm[vi * 3 + 2];
+            }
+            if (part.srcUv && keepUv) {
+              keepUv[kCursor * 2] = part.srcUv[vi * 2];
+              keepUv[kCursor * 2 + 1] = part.srcUv[vi * 2 + 1];
+            }
+            kCursor++;
+          }
+        }
+        const keepGeo = new THREE.BufferGeometry();
+        keepGeo.setAttribute('position', new THREE.BufferAttribute(keepPos, 3));
+        if (keepNorm) keepGeo.setAttribute('normal', new THREE.BufferAttribute(keepNorm, 3));
+        if (keepUv) keepGeo.setAttribute('uv', new THREE.BufferAttribute(keepUv, 2));
+        keepGeo.computeBoundingBox();
+        keepGeo.computeBoundingSphere();
+        mesh.geometry.dispose();
+        mesh.geometry = keepGeo;
+      }
+    }
+
+    for (const c of corners) {
+      wheels.push({
+        cx: c.cx,
+        cy: c.cy,
+        cz: c.cz,
+        isFront: c.isFront,
+        radius: c.radius,
+        spinRoot: c.spinRoot,
+        caliperRoot: c.caliperRoot,
+      });
     }
     return wheels;
   }
@@ -1399,16 +1791,17 @@ function instantiateGlbFromTemplate(
 
     // UCB_Lights_and_Glass is shared across headlights, brakelights, blinkers & lightbar — MUST clone per mesh role!
     if (origNameLower === 'ucb_lights_and_glass') {
-      const roleKey = meshNameLower.includes('lightbar_lefthalf')
-        ? 'lightbar_l'
-        : meshNameLower.includes('lightbar_righthalf')
-          ? 'lightbar_r'
-          : meshNameLower.includes('lightbar')
-            ? 'lightbar'
-            : meshNameLower.includes('brakelight')
-              ? 'brake'
-              : meshNameLower.includes('headlight')
-                ? 'headlight'
+      const roleKey =
+        meshNameLower.includes('lightbar') && meshNameLower.includes('lefthalf')
+          ? 'lightbar_l'
+          : meshNameLower.includes('lightbar') && meshNameLower.includes('righthalf')
+            ? 'lightbar_r'
+            : meshNameLower.includes('lightbar')
+              ? 'lightbar'
+              : meshNameLower.includes('brakelight')
+                ? 'brake'
+                : meshNameLower.includes('headlight')
+                  ? 'headlight'
                 : meshNameLower.includes('blinker') && meshNameLower.includes('lefthalf')
                   ? 'blink_l'
                   : meshNameLower.includes('blinker') && meshNameLower.includes('righthalf')

@@ -1,5 +1,6 @@
-import { getSafeLaneRangeAtZ } from './roadLayout';
+import { getRoadBoundsAtZ, getSafeLaneRangeAtZ } from './roadLayout';
 import {
+  AiCopDifficulty,
   AiCopHeatMode,
   MapId,
   NPC_DIMENSIONS,
@@ -12,15 +13,16 @@ import {
 export const COP_BOT_MODELS: readonly PlayerCarModel[] = ['jdm_sport_99', 'thunderbolt_96'];
 
 export const REAR_COP_FORMATION: Array<[number, number]> = [
-  [1, -24],
-  [3, -38],
-  [0, -54],
-  [4, -68],
-  [2, -82],
-  [1, -96],
+  [1, -46],
+  [3, -62],
+  [0, -80],
+  [4, -96],
+  [2, -112],
+  [1, -128],
 ];
 
-export const PVP_COP_HEADSTART_SEC = 5;
+export const AI_COP_HEADSTART_SEC = 8;
+export const PVP_COP_HEADSTART_SEC = 10;
 
 // Cop Tactical Active Abilities (shared across PvP Player Cops & AI Cops)
 export const COP_EMP_COOLDOWN_SEC = 14;
@@ -30,6 +32,70 @@ export const COP_EMP_DISABLE_SEC = 4.5;
 export const COP_PIT_RAM_COOLDOWN_SEC = 11;
 export const COP_PIT_RAM_DURATION_SEC = 2.0;
 export const COP_PIT_RAM_SPEED_BONUS_KMH = 44;
+
+export interface AiCopDifficultyProfile {
+  id: AiCopDifficulty;
+  label: string;
+  minSpeed: number;
+  maxSpeed: number;
+  chaseBonus: number;
+  steerGain: number;
+  pitAggression: number; // 0..1
+  abilityCooldownScale: number;
+  heliSpeedKmh: number;
+  empEnabled: boolean;
+}
+
+export const AI_COP_DIFFICULTY_PROFILES: Record<AiCopDifficulty, AiCopDifficultyProfile> = {
+  chill: {
+    id: 'chill',
+    label: 'CHILL',
+    minSpeed: 145,
+    maxSpeed: 214,
+    chaseBonus: 4,
+    steerGain: 1.7,
+    pitAggression: 0.45,
+    abilityCooldownScale: 1.5,
+    heliSpeedKmh: 224,
+    empEnabled: false,
+  },
+  street: {
+    id: 'street',
+    label: 'STREET',
+    minSpeed: 162,
+    maxSpeed: 244,
+    chaseBonus: 10,
+    steerGain: 2.5,
+    pitAggression: 0.68,
+    abilityCooldownScale: 1.08,
+    heliSpeedKmh: 242,
+    empEnabled: true,
+  },
+  pro: {
+    id: 'pro',
+    label: 'PRO',
+    minSpeed: 178,
+    maxSpeed: 270,
+    chaseBonus: 16,
+    steerGain: 3.3,
+    pitAggression: 0.85,
+    abilityCooldownScale: 0.84,
+    heliSpeedKmh: 258,
+    empEnabled: true,
+  },
+  hard: {
+    id: 'hard',
+    label: 'HARD',
+    minSpeed: 194,
+    maxSpeed: 294,
+    chaseBonus: 24,
+    steerGain: 4.1,
+    pitAggression: 0.96,
+    abilityCooldownScale: 0.68,
+    heliSpeedKmh: 272,
+    empEnabled: true,
+  },
+};
 
 export interface EscalatingHeatProfile {
   heatLevel: 1 | 2 | 3 | 4 | 5;
@@ -45,13 +111,14 @@ export interface EscalatingHeatProfile {
   label: string;
 }
 
+export interface DynamicHeatState extends EscalatingHeatProfile {
+  heatMeter: number; // 0..100 continuous heat pressure
+  isCooling: boolean;
+  hasAmbush: boolean;
+}
+
 /**
- * Computes current AI Police Heat tier & escalation perks.
- * - 'static': stays at steady patrol count with no roadblocks or heli spotlight, while AI Cops can still deploy EMP / Pit Ram.
- * - 'escalating': ramps 1★ -> 5★ over time:
- *   1-2★: Cruiser patrols chasing from behind
- *   3★: Rolling roadblocks / flare chokepoints with 1-2 lane escape gaps ahead
- *   4-5★: Twin high-speed Interceptor boss units + EMP + sweeping Helicopter spotlight cone
+ * Legacy time-based heat helper preserved for deterministic threshold lookups & compatibility.
  */
 export function computeEscalatingHeatLevel(
   elapsedSec: number,
@@ -70,7 +137,7 @@ export function computeEscalatingHeatLevel(
       hasInterceptors: false,
       aiCanUseEmp: true,
       aiCanUsePitRam: true,
-      aiAbilityIntervalSec: 17,
+      aiAbilityIntervalSec: 15,
       label: 'STATIC PATROL',
     };
   }
@@ -80,14 +147,14 @@ export function computeEscalatingHeatLevel(
     return {
       heatLevel: 1,
       progress: t / 30,
-      targetCopCount: Math.max(1, Math.min(2, safeBase)),
+      targetCopCount: 1,
       speedBonusKmh: 0,
       hasRoadblocks: false,
       hasHeli: false,
       hasInterceptors: false,
       aiCanUseEmp: false,
       aiCanUsePitRam: false,
-      aiAbilityIntervalSec: 20,
+      aiAbilityIntervalSec: 18,
       label: 'HEAT 1★ // CRUISER PATROL',
     };
   }
@@ -95,29 +162,29 @@ export function computeEscalatingHeatLevel(
     return {
       heatLevel: 2,
       progress: (t - 30) / 38,
-      targetCopCount: Math.max(2, Math.min(3, safeBase)),
-      speedBonusKmh: 10,
+      targetCopCount: 2,
+      speedBonusKmh: 5,
       hasRoadblocks: false,
       hasHeli: false,
       hasInterceptors: false,
       aiCanUseEmp: false,
       aiCanUsePitRam: true,
-      aiAbilityIntervalSec: 16,
-      label: 'HEAT 2★ // PURSUIT UNITS',
+      aiAbilityIntervalSec: 14,
+      label: 'HEAT 2★ // PURSUIT + AMBUSH',
     };
   }
   if (t < 112) {
     return {
       heatLevel: 3,
       progress: (t - 68) / 44,
-      targetCopCount: Math.max(3, safeBase),
-      speedBonusKmh: 18,
+      targetCopCount: 3,
+      speedBonusKmh: 10,
       hasRoadblocks: true,
       hasHeli: false,
       hasInterceptors: false,
       aiCanUseEmp: true,
       aiCanUsePitRam: true,
-      aiAbilityIntervalSec: 14,
+      aiAbilityIntervalSec: 12,
       label: 'HEAT 3★ // ROADBLOCKS',
     };
   }
@@ -125,34 +192,225 @@ export function computeEscalatingHeatLevel(
     return {
       heatLevel: 4,
       progress: (t - 112) / 44,
-      targetCopCount: Math.max(3, safeBase),
-      speedBonusKmh: 26,
+      targetCopCount: 4,
+      speedBonusKmh: 16,
       hasRoadblocks: true,
       hasHeli: true,
       hasInterceptors: true,
       aiCanUseEmp: true,
       aiCanUsePitRam: true,
-      aiAbilityIntervalSec: 12,
+      aiAbilityIntervalSec: 10,
       label: 'HEAT 4★ // INTERCEPTORS + HELI',
     };
   }
   return {
     heatLevel: 5,
     progress: 1,
-    targetCopCount: Math.max(4, Math.min(6, safeBase + 1)),
-    speedBonusKmh: 34,
+    targetCopCount: 5,
+    speedBonusKmh: 22,
     hasRoadblocks: true,
     hasHeli: true,
     hasInterceptors: true,
     aiCanUseEmp: true,
     aiCanUsePitRam: true,
-    aiAbilityIntervalSec: 10,
+    aiAbilityIntervalSec: 8,
     label: 'HEAT 5★ // FULL LOCKDOWN',
   };
 }
 
 /**
- * Computes lateral X coordinate of the sweeping Heat 4-5★ Police Helicopter spotlight cone.
+ * Dynamic wanted Heat progression (climbs under pursuit/ramming/heli-lock and cools back down when outrunning cops).
+ */
+export function stepDynamicHeatState(params: {
+  heatMeter: number;
+  mode: AiCopHeatMode;
+  baseCopCount: number;
+  dt: number;
+  closestCopDist: number;
+  inHeliBeam: boolean;
+  robberSpeedKmh: number;
+  recentlyRammed: boolean;
+  difficulty: AiCopDifficulty;
+}): DynamicHeatState {
+  const safeBase = Math.max(1, Math.min(6, Math.round(params.baseCopCount)));
+  const diff = AI_COP_DIFFICULTY_PROFILES[params.difficulty] ?? AI_COP_DIFFICULTY_PROFILES.street;
+  const dt = Math.max(0, Math.min(0.25, params.dt));
+
+  if (params.mode === 'static') {
+    return {
+      heatMeter: 0,
+      heatLevel: 1,
+      progress: 0,
+      isCooling: false,
+      targetCopCount: safeBase,
+      speedBonusKmh: Math.max(0, diff.chaseBonus * 0.4),
+      hasRoadblocks: false,
+      hasHeli: false,
+      hasAmbush: diff.id === 'pro' || diff.id === 'hard',
+      hasInterceptors: false,
+      aiCanUseEmp: diff.empEnabled,
+      aiCanUsePitRam: true,
+      aiAbilityIntervalSec: Math.round(13 * diff.abilityCooldownScale),
+      label: `STATIC PATROL (${diff.label})`,
+    };
+  }
+
+  let meter = Math.max(0, Math.min(100, params.heatMeter));
+  let isCooling = false;
+
+  if (params.recentlyRammed) {
+    meter = Math.min(100, meter + 7.5);
+  }
+
+  const activelyChased = params.closestCopDist < 58 || params.inHeliBeam;
+  if (activelyChased) {
+    let gainPerSec = params.closestCopDist < 16 ? 4.0 : params.closestCopDist < 34 ? 3.0 : 1.9;
+    if (params.inHeliBeam) gainPerSec += 2.6;
+    if (params.robberSpeedKmh > 215) gainPerSec += 0.7;
+    meter = Math.min(100, meter + gainPerSec * dt);
+  } else if (params.robberSpeedKmh >= 170) {
+    // Nonstop high-speed fleeing escalates Wanted Stars over time instead of freezing at 1★!
+    const speedGain =
+      params.robberSpeedKmh >= 260 ? 3.25 : params.robberSpeedKmh >= 215 ? 2.45 : 1.65;
+    meter = Math.min(100, meter + speedGain * dt);
+  } else if (params.closestCopDist > 68 && !params.inHeliBeam) {
+    // Laying low / slowing down out of cop sight cools heat back down
+    isCooling = meter > 0.5;
+    const coolRate = params.closestCopDist > 120 ? 5.6 : 4.2;
+    meter = Math.max(0, meter - coolRate * dt);
+  }
+
+  const thresholds: Array<[1 | 2 | 3 | 4 | 5, number, number]> = [
+    [1, 0, 20],
+    [2, 20, 42],
+    [3, 42, 65],
+    [4, 65, 84],
+    [5, 84, 100],
+  ];
+
+  let heatLevel: 1 | 2 | 3 | 4 | 5 = 1;
+  let progress = 0;
+  for (const [lvl, low, high] of thresholds) {
+    if (meter >= low && (meter < high || lvl === 5)) {
+      heatLevel = lvl;
+      progress = lvl === 5 ? (meter >= 99 ? 1 : (meter - low) / (high - low)) : (meter - low) / (high - low);
+      break;
+    }
+  }
+
+  const speedBonusByLevel = [0, 0, 5, 10, 16, 22][heatLevel];
+  const targetCopCount =
+    heatLevel === 5 ? (diff.id === 'pro' || diff.id === 'hard' ? 6 : 5) : heatLevel;
+
+  const labelByLevel = {
+    1: 'HEAT 1★ // CRUISER PATROL',
+    2: 'HEAT 2★ // AMBUSH UNITS',
+    3: 'HEAT 3★ // ROADBLOCKS',
+    4: 'HEAT 4★ // CHOPPER + INTERCEPTORS',
+    5: 'HEAT 5★ // FULL LOCKDOWN',
+  }[heatLevel];
+
+  return {
+    heatMeter: meter,
+    heatLevel,
+    progress: Math.max(0, Math.min(1, progress)),
+    isCooling,
+    targetCopCount,
+    speedBonusKmh: speedBonusByLevel + Math.round(diff.chaseBonus * 0.25),
+    hasRoadblocks: heatLevel >= 3,
+    hasHeli: heatLevel >= 4,
+    hasAmbush: heatLevel >= 2 || diff.id === 'pro' || diff.id === 'hard',
+    hasInterceptors: heatLevel >= 4,
+    aiCanUseEmp: diff.empEnabled && heatLevel >= 2,
+    aiCanUsePitRam: true,
+    aiAbilityIntervalSec: Math.max(6, Math.round((15 - heatLevel * 1.3) * diff.abilityCooldownScale)),
+    label: labelByLevel,
+  };
+}
+
+export interface HelicopterPursuitState {
+  active: boolean;
+  heliX: number;
+  heliZ: number;
+  heliSpeedKmh: number;
+  sweepPhase: number;
+  inBeam: boolean;
+}
+
+/**
+ * World-Z Helicopter pursuit with realistic airspeed cap so NOS bursts (185+ MPH / 298+ km/h) can genuinely outrun the beam.
+ */
+export function stepHelicopterPursuit(params: {
+  active: boolean;
+  heliX: number;
+  heliZ: number;
+  heliSpeedKmh: number;
+  sweepPhase: number;
+  targetX: number;
+  targetZ: number;
+  targetSpeedKmh: number;
+  dt: number;
+  difficulty: AiCopDifficulty;
+  leftEdgeX?: number;
+  rightEdgeX?: number;
+}): HelicopterPursuitState {
+  if (!params.active) {
+    return {
+      active: false,
+      heliX: params.targetX,
+      heliZ: params.targetZ,
+      heliSpeedKmh: 0,
+      sweepPhase: params.sweepPhase,
+      inBeam: false,
+    };
+  }
+
+  const dt = Math.max(0.001, Math.min(0.1, params.dt));
+  const diff = AI_COP_DIFFICULTY_PROFILES[params.difficulty] ?? AI_COP_DIFFICULTY_PROFILES.street;
+  const maxAirspeedKmh = diff.heliSpeedKmh;
+  const sweepPhase = params.sweepPhase + dt * 1.15;
+
+  let heliZ = params.heliZ;
+  let heliX = params.heliX;
+  let heliSpeedKmh = params.heliSpeedKmh;
+
+  // Initial air-support entry spawns slightly ahead to sweep backward onto target, or re-enters if > 320m behind
+  if (!Number.isFinite(heliZ) || heliSpeedKmh <= 1 || params.targetZ - heliZ > 320 || heliZ - params.targetZ > 340) {
+    heliZ = params.targetZ + 110;
+    heliX = params.targetX;
+    heliSpeedKmh = Math.min(maxAirspeedKmh, Math.max(195, params.targetSpeedKmh * 0.85));
+  }
+
+  const leadTargetZ = params.targetZ + 1.5;
+  const zGap = leadTargetZ - heliZ;
+  // Chopper accelerates up to its physical airspeed ceiling — cannot match 300+ km/h NOS bursts!
+  const desiredSpeed = Math.max(
+    140,
+    Math.min(maxAirspeedKmh, params.targetSpeedKmh + Math.max(-45, Math.min(48, zGap * 1.2)))
+  );
+  heliSpeedKmh += (desiredSpeed - heliSpeedKmh) * Math.min(1, dt * 1.85);
+  heliZ += (heliSpeedKmh / 3.6) * dt;
+
+  const leftEdge = params.leftEdgeX ?? -8.5;
+  const rightEdge = params.rightEdgeX ?? 8.5;
+  const searchDrift = Math.sin(sweepPhase) * 2.1;
+  const desiredX = Math.max(leftEdge + 1.0, Math.min(rightEdge - 1.0, params.targetX + searchDrift));
+  heliX += (desiredX - heliX) * Math.min(1, dt * 2.1);
+
+  const inBeam = Math.abs(params.targetX - heliX) < 3.4 && Math.abs(params.targetZ - heliZ) < 7.2;
+
+  return {
+    active: true,
+    heliX,
+    heliZ,
+    heliSpeedKmh,
+    sweepPhase,
+    inBeam,
+  };
+}
+
+/**
+ * Legacy sweep helper kept for any deterministic fallback consumers.
  */
 export function computeHelicopterSweepX(
   elapsedSec: number,
@@ -165,7 +423,7 @@ export function computeHelicopterSweepX(
 }
 
 /**
- * Generates a 3★+ Police Roadblock line across the expressway with a guaranteed 2-lane escape gap!
+ * Generates a 3★+ Police Roadblock line across the expressway with a guaranteed 1-2 lane escape gap!
  */
 export function buildRoadblockNpcs(params: {
   spawnZ: number;
@@ -178,7 +436,6 @@ export function buildRoadblockNpcs(params: {
   const laneCount = maxLane - minLane + 1;
   if (laneCount < 3) return [];
 
-  // Choose 1-2 adjacent open escape lanes so the player always has a clean high-speed line!
   const gapWidth = laneCount >= 4 ? 2 : 1;
   const seedVal = Math.abs(Math.floor(params.seed ?? spawnZ * 0.13));
   const maxGapStart = maxLane - gapWidth + 1;
@@ -243,7 +500,6 @@ export function buildRoadblockNpcs(params: {
 
 /**
  * Velocity-scaled HP damage when a Cop unit physically rams or shunts a Robber.
- * Pit Ram Burst adds heavy impact damage and knockback!
  */
 export function computeCopRamHpDamage(
   relSpeedKmh: number,
@@ -266,10 +522,6 @@ export interface RobberHpStepResult {
 
 /**
  * Steps Robber escape integrity HP (100 -> 0) based on closest Cop proximity, speed, & helicopter spotlight lock.
- * - Within 15.5m: steady pursuit/box-in drain (stronger when pinned slow or side-by-side < 6.5m).
- * - Inside Heat 4-5★ Helicopter spotlight cone: extra heat pressure & blocks recovery.
- * - Beyond 34m (and out of spotlight): steady out-of-sight composure recovery.
- * - Beyond 48m after an active chase: triggers Evasion bonus + partial HP boost.
  */
 export function stepRobberPursuitHp(params: {
   hp: number;
@@ -285,20 +537,19 @@ export function stepRobberPursuitHp(params: {
   let evaded = false;
   const inSpotlight = Boolean(params.inHeliSpotlight);
 
-  if (params.closestCopDist < 15.5) {
+  if (params.closestCopDist < 8.5 && (params.robberSpeedKmh < 195 || params.closestCopDist < 4.5)) {
     isBeingBusted = true;
     const baseDrain =
-      params.closestCopDist < 6.5 ? 14.0 : params.closestCopDist < 11.0 ? 9.5 : 6.0;
+      params.closestCopDist < 5.5 ? 13.5 : params.closestCopDist < 7.2 ? 9.5 : 6.0;
     const slowPenalty =
       params.robberSpeedKmh < 125
         ? 6.5 * Math.min(1, (125 - params.robberSpeedKmh) / 75)
         : 0;
-    const heliPenalty = inSpotlight ? 3.5 : 0;
+    const heliPenalty = inSpotlight ? 4.2 : 0;
     nextHp = Math.max(0, nextHp - (baseDrain + slowPenalty + heliPenalty) * dt);
   } else if (inSpotlight) {
-    // Helicopter spotlight forces lane switches — gentle drain while locked in beam
     isBeingBusted = true;
-    nextHp = Math.max(0, nextHp - 4.2 * dt);
+    nextHp = Math.max(0, nextHp - 5.2 * dt);
   } else if (params.closestCopDist > 48 && params.wasPursued) {
     evaded = true;
     nextHp = Math.min(100, nextHp + 12);
@@ -318,26 +569,37 @@ export function stepRobberPursuitHp(params: {
   };
 }
 
+export type CopPursuitTactic =
+  | 'chase'
+  | 'pit_ram'
+  | 'pin_side'
+  | 'brake_box'
+  | 'ambush_wait'
+  | 'ambush_launch'
+  | 'reposition';
+
 export interface AiCopPursuitCommand {
   desiredSpeedKmh: number;
   targetLane: number;
+  targetX: number;
+  tactic: CopPursuitTactic;
   blockedAhead: boolean;
   shouldRepositionBehind: boolean;
   nextRearZ: number;
 }
 
 /**
- * Balanced AI Cop pursuit brain:
- * - Always chases from behind / flank (never races ahead into the sunset).
- * - Weaves cleanly around highway traffic toward the target Robber's lane.
- * - Uses fair catch-up speed scaling + optional heat/Pit Ram burst bonus.
+ * Aggressive AI Police Interceptor Brain:
+ * - Hunts & catches up to Robbers instead of passively racing ahead into the distance.
+ * - Directly steers `targetX` into Robber rear quarters / doors to PIT & ram, or brake-checks from ~6-10m ahead.
+ * - Supports shoulder-camping Ambush units waiting ahead at Heat 2★+ and launching into the robber's path!
  */
 export function computeAiCopPursuitCommand(params: {
-  cop: { x: number; z: number; speedKmh: number; targetLane?: number };
+  cop: { x: number; z: number; speedKmh: number; targetLane?: number; isAmbushUnit?: boolean };
   target: { x: number; z: number; speedKmh: number };
   copIndex: number;
   totalCops: number;
-  diff: { minSpeed: number; maxSpeed: number; weaveSkill: number; chaseBonus: number };
+  diff: { minSpeed: number; maxSpeed: number; weaveSkill?: number; chaseBonus: number };
   npcs: NpcVehicle[];
   mapId: MapId;
   heatSpeedBonusKmh?: number;
@@ -345,69 +607,134 @@ export function computeAiCopPursuitCommand(params: {
 }): AiCopPursuitCommand {
   const { cop, target, copIndex, totalCops, diff, npcs, mapId } = params;
   const heatBonus = params.heatSpeedBonusKmh ?? 0;
-  const ramBonus = params.pitRamActive ? COP_PIT_RAM_SPEED_BONUS_KMH * 0.72 : 0;
-  const dz = target.z - cop.z;
+  const ramBonus = params.pitRamActive ? COP_PIT_RAM_SPEED_BONUS_KMH * 0.85 : 0;
+  const dz = target.z - cop.z; // positive = target ahead of cop; negative = cop ahead of target
+  const roadBounds = getRoadBoundsAtZ(cop.z, mapId);
 
-  // Keep cops anchored behind/around the action — never stranded >240m behind or >140m ahead
-  if (dz > 240 || dz < -140) {
-    return {
-      desiredSpeedKmh: Math.min(345, Math.max(diff.minSpeed, target.speedKmh + 18 + heatBonus * 0.5)),
-      targetLane: xToLane(target.x),
-      blockedAhead: false,
-      shouldRepositionBehind: true,
-      nextRearZ: target.z - (58 + copIndex * 18),
-    };
-  }
-
-  // Secondary cop units attempt slight side-flank box-ins when within Z lock range
-  const desiredZOffset = copIndex % 2 === 1 && totalCops > 1 ? 1.0 : -2.0;
-  const desiredZ = target.z + desiredZOffset;
-  const zGap = desiredZ - cop.z;
-
-  let desiredSpeedKmh: number;
-  if (zGap > 18) {
-    desiredSpeedKmh =
-      target.speedKmh + Math.min(38, 10 + zGap * 0.22) + Math.max(0, diff.chaseBonus * 0.3) + heatBonus * 0.5 + ramBonus;
-  } else if (zGap >= -6) {
-    desiredSpeedKmh = target.speedKmh + Math.max(-4, Math.min(18, zGap * 0.65 + 4)) + heatBonus * 0.25 + ramBonus;
-  } else {
-    // Cop overshot ahead of robber: ease off to drop back into pursuit / box-in position
-    desiredSpeedKmh = Math.max(92, target.speedKmh - Math.min(48, Math.abs(zGap) * 1.15));
-  }
-
-  const pursuitCeiling = Math.max(
-    diff.maxSpeed + 26 + heatBonus,
-    Math.min(358, target.speedKmh + 28 + Math.max(0, diff.chaseBonus * 0.25) + heatBonus * 0.6 + ramBonus)
-  );
-  desiredSpeedKmh = Math.max(90, Math.min(pursuitCeiling, desiredSpeedKmh));
-
-  // Check immediate highway traffic blocking the cop's lane
-  let blockedAhead = false;
-  let blockerSpeed = 145;
-  for (let i = 0; i < npcs.length; i++) {
-    const npc = npcs[i];
-    if (npc.isOncoming) continue;
-    const npcDz = npc.z - cop.z;
-    if (npcDz > -1.5 && npcDz < 36 && Math.abs(npc.x - cop.x) < 2.25) {
-      blockedAhead = true;
-      blockerSpeed = Math.min(blockerSpeed, npc.speedKmh + 10);
+  // Shoulder-camping ambush unit waiting ahead of the robber
+  if (cop.isAmbushUnit) {
+    const aheadDist = cop.z - target.z;
+    if (aheadDist > 115 && aheadDist < 340) {
+      const shoulderX = roadBounds.rightEdgeX - 1.3;
+      return {
+        desiredSpeedKmh: 0,
+        targetLane: xToLane(shoulderX),
+        targetX: shoulderX,
+        tactic: 'ambush_wait',
+        blockedAhead: false,
+        shouldRepositionBehind: false,
+        nextRearZ: cop.z,
+      };
+    }
+    if (aheadDist <= 115 && aheadDist > -16) {
+      return {
+        desiredSpeedKmh: Math.min(340, Math.max(diff.minSpeed, target.speedKmh * 0.92 + 24 + ramBonus)),
+        targetLane: xToLane(target.x),
+        targetX: target.x,
+        tactic: 'ambush_launch',
+        blockedAhead: false,
+        shouldRepositionBehind: false,
+        nextRearZ: cop.z,
+      };
     }
   }
-  if (blockedAhead) {
-    desiredSpeedKmh = Math.min(desiredSpeedKmh, Math.max(84, blockerSpeed));
+
+  // Keep non-ambush cops anchored in active pursuit range — never lost >240m behind or >90m ahead
+  if (dz > 240 || dz < -90) {
+    return {
+      desiredSpeedKmh: Math.min(348, Math.max(diff.minSpeed, target.speedKmh + 22 + heatBonus * 0.5)),
+      targetLane: xToLane(target.x),
+      targetX: target.x,
+      tactic: 'reposition',
+      blockedAhead: false,
+      shouldRepositionBehind: true,
+      nextRearZ: target.z - (34 + copIndex * 12),
+    };
   }
 
   const [safeMinLane, safeMaxLane] = getSafeLaneRangeAtZ(cop.z, 90, mapId);
   const robberLane = Math.max(safeMinLane, Math.min(safeMaxLane, xToLane(target.x)));
 
-  let desiredLane = robberLane;
-  if (copIndex % 2 === 1 && totalCops > 1 && Math.abs(dz) < 10) {
-    const flank = robberLane < safeMaxLane ? robberLane + 1 : Math.max(safeMinLane, robberLane - 1);
-    desiredLane = flank;
+  // If cop overshot significantly ahead of robber (-12..-90m), brake-check directly in robber's lane!
+  if (dz < -12) {
+    return {
+      desiredSpeedKmh: Math.max(76, target.speedKmh - Math.min(68, 18 + Math.abs(dz) * 1.4)),
+      targetLane: robberLane,
+      targetX: target.x,
+      tactic: 'brake_box',
+      blockedAhead: false,
+      shouldRepositionBehind: false,
+      nextRearZ: cop.z,
+    };
   }
 
-  let chosenLane = desiredLane;
-  if (blockedAhead) {
+  const inStrikeRange = dz <= 14 && dz >= -12;
+  const isSecondaryFlanker = copIndex % 2 === 1 && totalCops > 1;
+
+  // Always check highway traffic blocking the cop's lane so cops steer around cars instead of phasing!
+  let blockedAhead = false;
+  let blockerSpeed = 165;
+  const checkWindowZ = inStrikeRange ? 15 : 30;
+  for (let i = 0; i < npcs.length; i++) {
+    const npc = npcs[i];
+    if (npc.isOncoming) continue;
+    const halfL = NPC_DIMENSIONS[npc.type].length * 0.5;
+    const npcDz = npc.z - cop.z;
+    if (npcDz > -1.0 && npcDz < checkWindowZ + halfL && Math.abs(npc.x - cop.x) < 2.15) {
+      blockedAhead = true;
+      blockerSpeed = Math.min(blockerSpeed, npc.speedKmh + 8);
+    }
+  }
+
+  let tactic: CopPursuitTactic = 'chase';
+  let desiredTargetX = target.x;
+  let desiredSpeedKmh: number;
+
+  if (inStrikeRange) {
+    if (isSecondaryFlanker && dz < 0) {
+      // Secondary cop slightly ahead: line up directly in front of robber and brake-box!
+      tactic = 'brake_box';
+      desiredTargetX = target.x;
+      desiredSpeedKmh = Math.max(85, target.speedKmh - 14);
+    } else if (isSecondaryFlanker) {
+      // Flank tight on robber's door to squeeze/pin them laterally
+      tactic = 'pin_side';
+      const sideSign = cop.x >= target.x ? 1 : -1;
+      desiredTargetX = Math.max(
+        roadBounds.leftEdgeX + 1.1,
+        Math.min(roadBounds.rightEdgeX - 1.1, target.x + sideSign * 1.55)
+      );
+      desiredSpeedKmh = target.speedKmh + (dz > 0 ? 10 : -4) + ramBonus * 0.7;
+    } else {
+      // Primary interceptor: steer directly INTO robber X to execute PIT / ram!
+      tactic = 'pit_ram';
+      desiredTargetX = target.x;
+      desiredSpeedKmh = target.speedKmh + (dz > -1.2 ? 14 : -8) + heatBonus * 0.25 + ramBonus * 0.75;
+    }
+    if (blockedAhead) {
+      desiredSpeedKmh = Math.min(desiredSpeedKmh, Math.max(88, blockerSpeed));
+    }
+  } else {
+    // High-speed catch-up chase (capped cleanly by difficulty maxSpeed so fast NOS escapes work!)
+    tactic = 'chase';
+    desiredSpeedKmh =
+      target.speedKmh +
+      Math.min(34, 8 + dz * 0.2) +
+      Math.max(0, diff.chaseBonus * 0.4) +
+      heatBonus * 0.55 +
+      ramBonus * 0.75;
+    if (blockedAhead) {
+      desiredSpeedKmh = Math.min(desiredSpeedKmh, Math.max(88, blockerSpeed));
+    }
+  }
+
+  const hardCap = diff.maxSpeed + heatBonus + ramBonus * 0.75;
+  const chaseWindowCap = Math.max(diff.minSpeed, target.speedKmh + 28 + diff.chaseBonus * 0.4 + heatBonus * 0.5 + ramBonus * 0.75);
+  const pursuitCeiling = Math.min(hardCap, chaseWindowCap);
+  desiredSpeedKmh = Math.max(76, Math.min(pursuitCeiling, desiredSpeedKmh));
+
+  let chosenLane = robberLane;
+  if (blockedAhead && !inStrikeRange) {
     let bestScore = -Infinity;
     for (let lane = safeMinLane; lane <= safeMaxLane; lane++) {
       const lx = laneToX(lane);
@@ -417,26 +744,30 @@ export function computeAiCopPursuitCommand(params: {
         if (npc.isOncoming) continue;
         const halfL = NPC_DIMENSIONS[npc.type].length * 0.5;
         const gapZ = npc.z - cop.z;
-        if (gapZ > -7 && gapZ < 30 + halfL && Math.abs(npc.x - lx) < 2.2) {
+        if (gapZ > -6 && gapZ < 24 + halfL && Math.abs(npc.x - lx) < 2.05) {
           laneBlocked = true;
           break;
         }
       }
       if (!laneBlocked) {
-        const score = -Math.abs(lane - desiredLane) * 1.4 - Math.abs(lx - cop.x) * 0.15;
+        const score = -Math.abs(lane - robberLane) * 1.6 - Math.abs(lx - cop.x) * 0.14;
         if (score > bestScore) {
           bestScore = score;
           chosenLane = lane;
         }
       }
     }
+    desiredTargetX = laneToX(chosenLane);
   }
 
   return {
     desiredSpeedKmh,
     targetLane: Math.max(safeMinLane, Math.min(safeMaxLane, chosenLane)),
+    targetX: desiredTargetX,
+    tactic,
     blockedAhead,
     shouldRepositionBehind: false,
     nextRearZ: cop.z,
   };
 }
+

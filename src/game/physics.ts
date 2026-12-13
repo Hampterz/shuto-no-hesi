@@ -222,7 +222,7 @@ export function stepPlayerPhysics(
   const mapId: MapId = options?.mapId ?? 'shuto_c1';
   const antiCheese = options?.antiCheeseShoulder ?? true;
   const oncomingEnabled = Boolean(options?.oncomingTraffic);
-  const carModel: PlayerCarModel = options?.carModel ?? 'r32_blue';
+  const carModel: PlayerCarModel = options?.carModel ?? 'jdm_sport_99';
   const forceStock = Boolean(options?.forceStock);
   const copSpeedBonus = options?.copSpeedBonusKmh ?? 0;
   const copNosBonusMult = options?.copNosBonusMult ?? 1.0;
@@ -780,6 +780,36 @@ export function getNpcMass(type: NpcVehicle['type']): number {
   }
 }
 
+export function isImmovableHeavyVehicle(type: NpcVehicle['type']): boolean {
+  return (
+    type === 'semi_truck' ||
+    type === 'bus' ||
+    type === 'box_truck' ||
+    type === 'flatbed_truck' ||
+    type === 'van' ||
+    type === 'ambulance'
+  );
+}
+
+/**
+ * Continuous 360-degree first-person cockpit head-turn helper (Q = left, E = right).
+ * Smoothly returns to the nearest 2*PI forward angle when neither key is held.
+ */
+export function stepCockpitLookAngle(
+  currentYaw: number,
+  lookDir: -1 | 0 | 1,
+  dt: number
+): number {
+  const clampedDt = Math.max(0, Math.min(0.1, dt));
+  if (lookDir !== 0) {
+    return currentYaw - lookDir * 2.75 * clampedDt;
+  }
+  const twoPi = Math.PI * 2;
+  const nearestCenter = Math.round(currentYaw / twoPi) * twoPi;
+  const next = currentYaw + (nearestCenter - currentYaw) * (1 - Math.exp(-8.5 * clampedDt));
+  return Math.abs(next - nearestCenter) < 0.002 ? nearestCenter : next;
+}
+
 export function getRotatedNpcExtents(
   dims: { width: number; length: number },
   yaw: number
@@ -803,6 +833,10 @@ export function resolveSolidCollisions(
   let primaryNpc: NpcVehicle | null = null;
   let primaryKind: 'rear' | 'side' | 'scrape' | 'bump' | null = null;
   let primarySeverity = 0;
+  const startX = player.x;
+  const startZ = player.z;
+  const impactedNpcIds = new Set<number>();
+
   const roadBounds = getRoadBoundsAtZ(player.z, mapId, hazardOpts);
   const minX = oncomingEnabled
     ? roadBounds.leftEdgeX - 9.0 + PLAYER_DIMENSIONS.width * 0.5 + 0.06
@@ -812,7 +846,7 @@ export function resolveSolidCollisions(
   // Slightly tighten effective half-width when diagonally angled so clean diagonal slices feel fair
   const diagSlack = Math.abs(player.headingAngle) * 0.14;
   const playerMass = 1.42 * Math.max(0.7, Math.min(1.5, playerMassMult));
-  const boostFactor = player.isBoosting ? 1.44 : 1.0;
+  const boostFactor = player.isBoosting ? 1.28 : 1.0;
 
   for (let pass = 0; pass < 3; pass++) {
     for (let i = 0; i < npcs.length; i++) {
@@ -832,23 +866,26 @@ export function resolveSolidCollisions(
         const penX = halfW - absDx;
         const penZ = halfL - absDz;
         const npcMass = getNpcMass(npc.type);
-        const pitRamMassMult = (player.pitRamTimer ?? 0) > 0 ? 1.55 : 1.0;
+        const pitRamMassMult = (player.pitRamTimer ?? 0) > 0 ? 1.4 : 1.0;
         const effectivePlayerMass = playerMass * pitRamMassMult;
         const impulseRatio = effectivePlayerMass / (effectivePlayerMass + npcMass); // ~0.51 vs coupe, ~0.05 vs semi
-        const isHeavyTruck = npcMass >= 10.0;
-        // Heavy trucks resist movement far more strongly on normal hits
+        const isHeavyTruck = isImmovableHeavyVehicle(npc.type);
+        const firstHitThisFrame = !impactedNpcIds.has(npc.id);
+        impactedNpcIds.add(npc.id);
+
         const npcKickScale = isHeavyTruck
-          ? Math.max(0.025, impulseRatio * 0.72)
-          : Math.max(0.08, impulseRatio * 1.65);
-        const playerAbsorbScale = Math.max(0.35, 1.0 - impulseRatio * 0.55); // Heavy trucks scrub player harder
+          ? 0
+          : Math.max(0.08, impulseRatio * 1.15);
+        const playerAbsorbScale = isHeavyTruck
+          ? 1.15
+          : Math.max(0.35, 1.0 - impulseRatio * 0.55);
 
         const npcSignedSpeed = npc.isOncoming ? -npc.speedKmh : npc.speedKmh;
         const closingKmh = Math.max(0, player.speedKmh - npcSignedSpeed);
         const lateralImpact = Math.abs(player.vx);
-        // Quadratic speed-force scaling: slow touches NEVER launch cars, high-speed slams pack real momentum!
-        const speedForceFactor = Math.pow(Math.min(1.45, Math.max(0, closingKmh) / 138), 1.65);
-        const latForceFactor = Math.pow(Math.min(1.4, lateralImpact / 12.2), 1.55);
-        const inTunnelNow = roadBounds.feature === 'tunnel';
+        // Quadratic speed-force scaling: slow touches NEVER launch cars, high-speed slams pack controlled momentum
+        const speedForceFactor = Math.pow(Math.min(1.3, Math.max(0, closingKmh) / 150), 1.75);
+        const latForceFactor = Math.pow(Math.min(1.25, lateralImpact / 13.5), 1.65);
 
         // Distinguish shallow side-by-side glancing graze vs rear-end/bumper crash vs heavy side-slam!
         const resolveAlongZ = penZ <= penX * 1.15;
@@ -865,15 +902,17 @@ export function resolveSolidCollisions(
           const pushDir = dx >= 0 ? 1 : -1;
           const targetX = npc.x + pushDir * (halfW + 0.03);
           player.x = Math.max(minX, Math.min(maxX, targetX));
-          player.vx = pushDir * Math.max(1.4, Math.min(3.5, lateralImpact * 0.40));
-          player.speedKmh = Math.max(60, player.speedKmh - (2.4 + penX * 9.5));
-          player.scrapeSparks = Math.max(player.scrapeSparks, 0.72);
-
-          // Tiny speed & mass-scaled nudge only (no spin-out flinging, no hazard flash!)
-          const tinyKick = Math.min(1.5, (0.25 + latForceFactor * 1.45) * npcKickScale);
-          npc.crashVx = (npc.crashVx ?? 0) - pushDir * tinyKick;
-          npc.crashYawVel = (npc.crashYawVel ?? 0) + pushDir * (0.16 * npcKickScale);
-          npc.crashSpinTimer = Math.max(npc.crashSpinTimer ?? 0, 0.18);
+          if (firstHitThisFrame) {
+            player.vx = pushDir * Math.max(1.4, Math.min(3.4, lateralImpact * 0.38));
+            player.speedKmh = Math.max(60, player.speedKmh - (2.4 + penX * 9.5));
+            player.scrapeSparks = Math.max(player.scrapeSparks, 0.72);
+            if (!isHeavyTruck) {
+              const tinyKick = Math.min(0.95, (0.18 + latForceFactor * 0.9) * npcKickScale);
+              npc.crashVx = (npc.crashVx ?? 0) - pushDir * tinyKick;
+              npc.crashYawVel = (npc.crashYawVel ?? 0) + pushDir * (0.12 * npcKickScale);
+              npc.crashSpinTimer = Math.max(npc.crashSpinTimer ?? 0, 0.14);
+            }
+          }
 
           if (!primaryNpc) {
             primaryNpc = npc;
@@ -893,71 +932,70 @@ export function resolveSolidCollisions(
 
           if (dz <= 0) {
             player.z = npc.z - halfL - 0.08;
-            const targetFollow = npc.isOncoming
-              ? Math.max(34, player.speedKmh * (0.42 - impulseRatio * 0.14))
-              : Math.min(
-                  player.speedKmh,
-                  Math.max(40, npc.speedKmh - 6 - (isHeavyTruck ? 18 : 0) + severity * 10 * impulseRatio)
-                );
-            player.speedKmh = targetFollow;
-          } else {
-            player.z = npc.z + halfL + 0.08;
-            player.speedKmh = Math.max(player.speedKmh, npc.speedKmh + 6);
-          }
-
-          if (isGentleBump) {
-            // Light rear tap: gentle speed-scaled nudge without sending traffic flying or flashing hazards
-            const gentleScale = Math.max(0.08, speedForceFactor * 2.2);
-            npc.crashVx = (npc.crashVx ?? 0) - spinDir * 0.9 * gentleScale * npcKickScale * (0.4 + Math.abs(offCenter) * 0.6);
-            npc.crashYawVel = (npc.crashYawVel ?? 0) + spinDir * 0.32 * gentleScale * npcKickScale;
-            npc.crashSpinTimer = Math.max(npc.crashSpinTimer ?? 0, 0.16);
-            if (!npc.isOncoming) {
-              npc.speedKmh = Math.min(235, npc.speedKmh + closingKmh * 0.28 * impulseRatio);
+            if (firstHitThisFrame) {
+              const targetFollow = npc.isOncoming
+                ? Math.max(34, player.speedKmh * (0.42 - impulseRatio * 0.14))
+                : Math.min(
+                    player.speedKmh,
+                    Math.max(40, npc.speedKmh - 6 - (isHeavyTruck ? 18 : 0) + severity * 10 * impulseRatio)
+                  );
+              player.speedKmh = targetFollow;
             }
           } else {
-            // Significant / high-speed / boosted impact scaled by quadratic speed force & weight ratio!
-            const tunnelTruckJackknife =
-              inTunnelNow && isHeavyTruck && (closingKmh >= 68 || player.isBoosting || (player.pitRamTimer ?? 0) > 0);
+            player.z = npc.z + halfL + 0.08;
+            if (firstHitThisFrame) {
+              player.speedKmh = Math.max(player.speedKmh, npc.speedKmh + 6);
+            }
+          }
 
-            if (tunnelTruckJackknife) {
-              // Severe tunnel truck impact jackknifes the rig sideways across lanes -> creates tunnel traffic jam!
-              npc.tunnelJackknife = true;
-              npc.crashYawVel = spinDir * (1.35 + Math.abs(offCenter) * 0.55);
-              npc.crashVx = -spinDir * (0.75 + Math.abs(offCenter) * 0.65);
-              npc.crashSpinTimer = Math.max(npc.crashSpinTimer ?? 0, 4.8);
-              npc.crashHazardTimer = Math.max(npc.crashHazardTimer ?? 0, 14.0);
-              npc.speedKmh = Math.max(10, npc.speedKmh * 0.32);
+          if (firstHitThisFrame) {
+            if (isHeavyTruck) {
+              // Heavy trucks, semi rigs, and buses stay 100% immovable on track — they never spin out or block roads!
+              npc.crashVx = 0;
+              npc.crashYawVel = 0;
+              npc.crashSpinTimer = 0;
+              npc.tunnelJackknife = false;
+              npc.yaw = 0;
+              player.isBoosting = false;
+            } else if (isGentleBump) {
+              // Light rear tap: gentle speed-scaled nudge without sending traffic flying or flashing hazards
+              const gentleScale = Math.max(0.06, speedForceFactor * 1.5);
+              npc.crashVx = (npc.crashVx ?? 0) - spinDir * 0.55 * gentleScale * npcKickScale * (0.4 + Math.abs(offCenter) * 0.6);
+              npc.crashYawVel = (npc.crashYawVel ?? 0) + spinDir * 0.22 * gentleScale * npcKickScale;
+              npc.crashSpinTimer = Math.max(npc.crashSpinTimer ?? 0, 0.14);
+              if (!npc.isOncoming) {
+                npc.speedKmh = Math.min(220, npc.speedKmh + closingKmh * 0.22 * impulseRatio);
+              }
             } else {
+              // Controlled high-speed impact: firm slide/spin without launching cars wildly across highway
               const lateralKick =
                 -spinDir *
                 Math.min(
-                  isHeavyTruck ? 2.4 : 14.5,
-                  (0.55 + speedForceFactor * 11.2 * boostFactor) * npcKickScale * (0.35 + Math.abs(offCenter) * 0.85)
+                  6.8,
+                  (0.45 + speedForceFactor * 5.6 * boostFactor) * npcKickScale * (0.35 + Math.abs(offCenter) * 0.75)
                 );
-              const spinCap = isHeavyTruck ? 0.65 : 8.5;
               const spinRate =
                 spinDir *
                 Math.min(
-                  spinCap,
-                  (0.35 + speedForceFactor * 6.5 * boostFactor) * npcKickScale * (0.3 + Math.abs(offCenter) * 0.9)
+                  3.8,
+                  (0.55 + speedForceFactor * 5.2 * boostFactor) * npcKickScale * (0.45 + Math.abs(offCenter) * 0.7)
                 );
               npc.crashVx = (npc.crashVx ?? 0) + lateralKick;
               npc.crashYawVel = (npc.crashYawVel ?? 0) + spinRate;
-              const durCap = isHeavyTruck ? 0.42 : 2.35;
               npc.crashSpinTimer = Math.max(
                 npc.crashSpinTimer ?? 0,
-                Math.min(durCap, (0.28 + severity * 1.65) * Math.min(1.25, npcKickScale + 0.18))
+                Math.min(1.65, (0.45 + severity * 1.15) * Math.min(1.2, npcKickScale + 0.25))
               );
-              if (severity >= 0.45 || npc.isOncoming) {
-                npc.crashHazardTimer = Math.max(npc.crashHazardTimer ?? 0, 4.2);
+              if (severity >= 0.48 || npc.isOncoming) {
+                npc.crashHazardTimer = Math.max(npc.crashHazardTimer ?? 0, 3.8);
               }
               if (!npc.isOncoming) {
-                npc.speedKmh = Math.min(235, npc.speedKmh + closingKmh * (0.62 * impulseRatio) * boostFactor);
+                npc.speedKmh = Math.min(220, npc.speedKmh + closingKmh * (0.42 * impulseRatio) * boostFactor);
               } else {
-                npc.speedKmh = Math.max(15, npc.speedKmh * (1 - 0.55 * impulseRatio));
+                npc.speedKmh = Math.max(18, npc.speedKmh * (1 - 0.42 * impulseRatio));
               }
+              player.isBoosting = false;
             }
-            player.isBoosting = false;
           }
 
           player.scrapeSparks = Math.max(player.scrapeSparks, Math.min(1.0, 0.45 + severity * 0.6));
@@ -976,49 +1014,49 @@ export function resolveSolidCollisions(
           const targetX = npc.x + pushDir * (halfW + 0.05);
           if (targetX >= minX && targetX <= maxX) {
             player.x = targetX;
-            player.vx = pushDir * Math.max(2.2, Math.min(10.5, lateralImpact * 0.56 * playerAbsorbScale));
+            if (firstHitThisFrame) {
+              player.vx = pushDir * Math.max(2.2, Math.min(8.5, lateralImpact * 0.5 * playerAbsorbScale));
+            }
           } else {
             player.x = Math.max(minX, Math.min(maxX, targetX));
             player.z = npc.z - halfL - 0.06;
-            player.speedKmh = Math.min(player.speedKmh, Math.max(48, npc.speedKmh - 8));
+            if (firstHitThisFrame) {
+              player.speedKmh = Math.min(player.speedKmh, Math.max(48, npc.speedKmh - 8));
+            }
           }
 
-          player.speedKmh = Math.max(
-            56,
-            player.speedKmh * (1 - (0.04 + severity * 0.14 * playerAbsorbScale))
-          );
-          if (!isLightTap) {
-            player.isBoosting = false;
-          }
-          player.scrapeSparks = Math.max(player.scrapeSparks, Math.min(1.0, 0.4 + severity * 0.6));
+          if (firstHitThisFrame) {
+            player.speedKmh = Math.max(
+              56,
+              player.speedKmh * (1 - (0.04 + severity * 0.14 * playerAbsorbScale))
+            );
+            if (!isLightTap) {
+              player.isBoosting = false;
+            }
+            player.scrapeSparks = Math.max(player.scrapeSparks, Math.min(1.0, 0.4 + severity * 0.6));
 
-          if (isLightTap) {
-            // Light side touch: gentle speed-scaled nudge, never launches vehicles
-            npc.crashVx = (npc.crashVx ?? 0) - pushDir * Math.min(2.0, (0.35 + latForceFactor * 2.2) * npcKickScale);
-            npc.crashYawVel = (npc.crashYawVel ?? 0) + pushDir * (0.2 + latForceFactor * 0.4) * npcKickScale;
-            npc.crashSpinTimer = Math.max(npc.crashSpinTimer ?? 0, 0.22);
-          } else {
-            const tunnelTruckJackknife =
-              inTunnelNow && isHeavyTruck && (lateralImpact >= 8.8 || closingKmh >= 70 || player.isBoosting);
-            if (tunnelTruckJackknife) {
-              npc.tunnelJackknife = true;
-              npc.crashYawVel = pushDir * 1.45;
-              npc.crashVx = -pushDir * 0.9;
-              npc.crashSpinTimer = Math.max(npc.crashSpinTimer ?? 0, 4.8);
-              npc.crashHazardTimer = Math.max(npc.crashHazardTimer ?? 0, 14.0);
-              npc.speedKmh = Math.max(10, npc.speedKmh * 0.35);
+            if (isHeavyTruck) {
+              // Immovable heavy truck/bus: zero spin, zero lateral slide
+              npc.crashVx = 0;
+              npc.crashYawVel = 0;
+              npc.crashSpinTimer = 0;
+              npc.tunnelJackknife = false;
+              npc.yaw = 0;
+            } else if (isLightTap) {
+              npc.crashVx = (npc.crashVx ?? 0) - pushDir * Math.min(1.1, (0.25 + latForceFactor * 1.2) * npcKickScale);
+              npc.crashYawVel = (npc.crashYawVel ?? 0) + pushDir * (0.14 + latForceFactor * 0.28) * npcKickScale;
+              npc.crashSpinTimer = Math.max(npc.crashSpinTimer ?? 0, 0.18);
             } else {
-              const latShove = Math.min(isHeavyTruck ? 2.2 : 13.5, (0.85 + speedContrib * 9.8 * boostFactor) * npcKickScale);
-              const spinRate = Math.min(isHeavyTruck ? 0.55 : 6.4, (0.35 + speedContrib * 4.8 * boostFactor) * npcKickScale);
+              const latShove = Math.min(6.4, (0.65 + speedContrib * 5.2 * boostFactor) * npcKickScale);
+              const spinRate = Math.min(3.4, (0.28 + speedContrib * 2.8 * boostFactor) * npcKickScale);
               npc.crashVx = (npc.crashVx ?? 0) - pushDir * latShove;
               npc.crashYawVel = (npc.crashYawVel ?? 0) + pushDir * spinRate;
-              const durCap = isHeavyTruck ? 0.40 : 1.95;
               npc.crashSpinTimer = Math.max(
                 npc.crashSpinTimer ?? 0,
-                Math.min(durCap, (0.32 + severity * 1.25) * Math.min(1.2, npcKickScale + 0.15))
+                Math.min(1.45, (0.35 + severity * 1.0) * Math.min(1.15, npcKickScale + 0.22))
               );
-              if (severity >= 0.44) {
-                npc.crashHazardTimer = Math.max(npc.crashHazardTimer ?? 0, 3.6);
+              if (severity >= 0.46) {
+                npc.crashHazardTimer = Math.max(npc.crashHazardTimer ?? 0, 3.2);
               }
             }
           }
@@ -1042,13 +1080,12 @@ export function resolveSolidCollisions(
         if (pClamp.hitSeparator) {
           player.x = pClamp.x;
           player.vx = pClamp.vx;
-          // If pinned between separator and NPC, drop player behind NPC cleanly so neither overlaps separator
           if (Math.abs(player.x - npc.x) < halfW && Math.abs(player.z - npc.z) < halfL) {
             player.z = npc.z - halfL - 0.08;
             player.speedKmh = Math.min(player.speedKmh, Math.max(48, npc.speedKmh - 6));
           }
         }
-        if (!npc.isOncoming) {
+        if (!npc.isOncoming && !isHeavyTruck) {
           const nClamp = clampCarOutsideRoadHazards(
             npc.x,
             npc.z,
@@ -1066,6 +1103,25 @@ export function resolveSolidCollisions(
     }
   }
 
+  // Anti-teleport pileup clamp: never allow multi-car crash clusters to ping-pong or teleport player X/Z
+  const maxShiftX = 1.45;
+  const maxShiftZBack = 2.6;
+  const maxShiftZFwd = 1.0;
+  player.x = Math.max(minX, Math.min(maxX, Math.max(startX - maxShiftX, Math.min(startX + maxShiftX, player.x))));
+  player.z = Math.max(startZ - maxShiftZBack, Math.min(startZ + maxShiftZFwd, player.z));
+  const finalSepClamp = clampCarOutsideRoadHazards(
+    player.x,
+    player.z,
+    PLAYER_DIMENSIONS.width * 0.5,
+    mapId,
+    hazardOpts,
+    player.vx
+  );
+  if (finalSepClamp.hitSeparator) {
+    player.x = finalSepClamp.x;
+    player.vx = finalSepClamp.vx;
+  }
+
   return {
     collidedNpc: primaryNpc,
     impactKind: primaryKind,
@@ -1080,7 +1136,7 @@ export interface RivalRamResult {
   intensity: number;
 }
 
-function isBlockedByNpcBetween(
+export function isBlockedByNpcBetween(
   ax: number,
   az: number,
   bx: number,
@@ -1257,6 +1313,8 @@ export function resolveBotVsNpcCollisions(
   oncomingEnabled: boolean = false,
   hazardOpts?: RoadHazardOptions
 ): NpcVehicle | null {
+  const startBotX = bot.x;
+  const startBotZ = bot.z;
   const roadBounds = getRoadBoundsAtZ(bot.z, mapId, hazardOpts);
   const minX = oncomingEnabled
     ? roadBounds.leftEdgeX - 9.0 + PLAYER_DIMENSIONS.width * 0.5 + 0.08
@@ -1282,8 +1340,8 @@ export function resolveBotVsNpcCollisions(
         const penZ = halfL - absDz;
         const npcMass = getNpcMass(npc.type);
         const impulseRatio = 1.42 / (1.42 + npcMass);
-        const npcKickScale = Math.max(0.06, impulseRatio * 1.8);
-        const isHeavyTruck = npcMass >= 7.0;
+        const isHeavyTruck = isImmovableHeavyVehicle(npc.type);
+        const npcKickScale = isHeavyTruck ? 0 : Math.max(0.06, impulseRatio * 1.15);
         const npcSignedSpeed = npc.isOncoming ? -npc.speedKmh : npc.speedKmh;
         const closingKmh = Math.max(0, bot.speedKmh - npcSignedSpeed);
         const resolveAlongZ =
@@ -1301,12 +1359,18 @@ export function resolveBotVsNpcCollisions(
           bot.isBraking = true;
           bot.ramStunTimer = Math.max(bot.ramStunTimer ?? 0, 0.55);
 
-          if (closingKmh > 26) {
-            npc.crashVx = (npc.crashVx ?? 0) - spinDir * Math.min(11, (2.2 + severity * 7.2) * npcKickScale);
-            npc.crashYawVel = (npc.crashYawVel ?? 0) + spinDir * Math.min(isHeavyTruck ? 1.6 : 5.5, (1.2 + severity * 4.5) * npcKickScale);
+          if (isHeavyTruck) {
+            npc.crashVx = 0;
+            npc.crashYawVel = 0;
+            npc.crashSpinTimer = 0;
+            npc.tunnelJackknife = false;
+            npc.yaw = 0;
+          } else if (closingKmh > 26) {
+            npc.crashVx = (npc.crashVx ?? 0) - spinDir * Math.min(5.5, (1.2 + severity * 3.8) * npcKickScale);
+            npc.crashYawVel = (npc.crashYawVel ?? 0) + spinDir * Math.min(3.2, (0.65 + severity * 2.4) * npcKickScale);
             npc.crashSpinTimer = Math.max(
               npc.crashSpinTimer ?? 0,
-              Math.min(isHeavyTruck ? 0.6 : 1.75, (0.45 + severity * 1.1) * Math.min(1.15, npcKickScale + 0.25))
+              Math.min(1.15, (0.35 + severity * 0.75) * Math.min(1.05, npcKickScale + 0.2))
             );
             if (severity >= 0.45) {
               npc.crashHazardTimer = Math.max(npc.crashHazardTimer ?? 0, 3.2);
@@ -1327,9 +1391,17 @@ export function resolveBotVsNpcCollisions(
           bot.speedKmh = Math.max(68, bot.speedKmh * 0.9);
           bot.isBraking = true;
 
-          npc.crashVx = (npc.crashVx ?? 0) - pushDir * Math.min(6.5, 2.4 * npcKickScale);
-          npc.crashYawVel = (npc.crashYawVel ?? 0) + pushDir * Math.min(isHeavyTruck ? 1.2 : 3.5, 1.0 * npcKickScale);
-          npc.crashSpinTimer = Math.max(npc.crashSpinTimer ?? 0, isHeavyTruck ? 0.35 : 0.45);
+          if (isHeavyTruck) {
+            npc.crashVx = 0;
+            npc.crashYawVel = 0;
+            npc.crashSpinTimer = 0;
+            npc.tunnelJackknife = false;
+            npc.yaw = 0;
+          } else {
+            npc.crashVx = (npc.crashVx ?? 0) - pushDir * Math.min(4.2, 1.4 * npcKickScale);
+            npc.crashYawVel = (npc.crashYawVel ?? 0) + pushDir * Math.min(2.2, 0.7 * npcKickScale);
+            npc.crashSpinTimer = Math.max(npc.crashSpinTimer ?? 0, 0.35);
+          }
         }
 
         const bClamp = clampCarOutsideRoadHazards(
@@ -1341,7 +1413,7 @@ export function resolveBotVsNpcCollisions(
           0
         );
         if (bClamp.hitSeparator) bot.x = bClamp.x;
-        if (!npc.isOncoming) {
+        if (!npc.isOncoming && !isHeavyTruck) {
           const nClamp = clampCarOutsideRoadHazards(
             npc.x,
             npc.z,
@@ -1360,6 +1432,9 @@ export function resolveBotVsNpcCollisions(
       }
     }
   }
+
+  bot.x = Math.max(minX, Math.min(maxX, Math.max(startBotX - 1.5, Math.min(startBotX + 1.5, bot.x))));
+  bot.z = Math.max(startBotZ - 7.5, Math.min(startBotZ + 1.2, bot.z));
   return hitNpc;
 }
 

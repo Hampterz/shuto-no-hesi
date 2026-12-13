@@ -17,6 +17,7 @@ import {
 } from './game/physics';
 import { getRoadBoundsAtZ } from './game/roadLayout';
 import {
+  AI_COP_HEADSTART_SEC,
   COP_EMP_COOLDOWN_SEC,
   COP_PIT_RAM_COOLDOWN_SEC,
   COP_PIT_RAM_DURATION_SEC,
@@ -154,7 +155,7 @@ function getUserBuildKey(username: string): string {
 
 function sanitizeParsedCustomization(parsed: Partial<PlayerCarCustomization>): PlayerCarCustomization {
   const allowedModel: PlayerCarModel =
-    parsed.model && ALL_CAR_MODELS.includes(parsed.model) ? parsed.model : 'rx7_yellow';
+    parsed.model && ALL_CAR_MODELS.includes(parsed.model) ? parsed.model : 'jdm_sport_99';
   const base = createDefaultCustomization(allowedModel);
   return {
     ...base,
@@ -210,7 +211,7 @@ function loadSavedCustomizationEntry(
     // Ignore storage failures
   }
   return {
-    build: createDefaultCustomization('rx7_yellow'),
+    build: createDefaultCustomization('jdm_sport_99'),
     updatedAt: 0,
     found: false,
   };
@@ -396,7 +397,11 @@ export default function App() {
       copPlayerName: '',
       bustedByName: '',
       heatLevel: 1,
+      heatProgress: 0,
+      heatCooling: false,
       heliActive: false,
+      heliSpotZ: 0,
+      heliLockedOn: false,
       isSpectating: false,
       spectateTargetName: '',
     },
@@ -484,6 +489,8 @@ export default function App() {
   const globalPausedByRef = useRef<string>('');
   const heliActiveRef = useRef<boolean>(false);
   const heliSpotXRef = useRef<number>(0);
+  const heliSpotZRef = useRef<number>(0);
+  const heliLockPingAtRef = useRef<number>(0);
   const empPulseAlphaRef = useRef<number>(0);
   const isSpectatingRef = useRef<boolean>(false);
   const spectateTargetIdRef = useRef<string>('');
@@ -500,7 +507,11 @@ export default function App() {
     copPlayerName: '',
     bustedByName: '',
     heatLevel: 1,
+    heatProgress: 0,
+    heatCooling: false,
     heliActive: false,
+    heliSpotZ: 0,
+    heliLockedOn: false,
     isSpectating: false,
     spectateTargetName: '',
   });
@@ -818,11 +829,19 @@ export default function App() {
         busts: 0,
         evasions: 0,
         headstartRemainingSec:
-          settingsRef.current.gameMode === 'cops_robbers_pvp' ? PVP_COP_HEADSTART_SEC : 0,
+          settingsRef.current.gameMode === 'cops_robbers_pvp'
+            ? PVP_COP_HEADSTART_SEC
+            : settingsRef.current.gameMode === 'cops_robbers'
+              ? AI_COP_HEADSTART_SEC
+              : 0,
         copPlayerName: copsRobbersRef.current.copPlayerName,
         bustedByName: '',
         heatLevel: 1,
+        heatProgress: 0,
+        heatCooling: false,
         heliActive: false,
+        heliSpotZ: 0,
+        heliLockedOn: false,
         isSpectating: false,
         spectateTargetName: '',
       };
@@ -830,6 +849,8 @@ export default function App() {
       spectateTargetIdRef.current = '';
       heliActiveRef.current = false;
       heliSpotXRef.current = 0;
+      heliSpotZRef.current = 0;
+      heliLockPingAtRef.current = 0;
       empPulseAlphaRef.current = 0;
       globalPausedRef.current = false;
       globalPausedByRef.current = '';
@@ -1578,9 +1599,13 @@ export default function App() {
         crewStateRef.current = meta.crewState;
         copsRobbersRef.current.headstartRemainingSec = meta.headstartRemainingSec ?? 0;
         copsRobbersRef.current.heatLevel = meta.heatLevel ?? 1;
+        copsRobbersRef.current.heatProgress = meta.heatProgress ?? 0;
+        copsRobbersRef.current.heatCooling = Boolean(meta.heatCooling);
         copsRobbersRef.current.heliActive = Boolean(meta.heliActive);
+        copsRobbersRef.current.heliSpotZ = meta.heliSpotZ ?? 0;
         heliActiveRef.current = Boolean(meta.heliActive);
         heliSpotXRef.current = meta.heliSpotX ?? 0;
+        heliSpotZRef.current = meta.heliSpotZ ?? playerStateRef.current.z;
         if (meta.copPlayerName !== undefined) {
           copsRobbersRef.current.copPlayerName = meta.copPlayerName;
         }
@@ -1682,6 +1707,10 @@ export default function App() {
       onRammed: (info) => {
         const p = playerStateRef.current;
         if (p.passiveMode) return;
+        const attacker = remoteRacersRef.current.find((r) => r.name === info.byName && !r.inLobby);
+        if (attacker && (Math.abs(attacker.x - p.x) > 2.65 || Math.abs(attacker.z - p.z) > 6.4)) {
+          return;
+        }
         p.vx += info.pushVx;
         p.speedKmh = Math.max(82, p.speedKmh - info.speedDrop);
         p.scrapeSparks = Math.max(p.scrapeSparks, 0.45);
@@ -1929,7 +1958,7 @@ export default function App() {
                   handbrake: keys.has('Space') || touch.handbrake,
                   highBeams: keys.has('KeyF'),
                   lookLeft: keys.has('KeyQ'),
-                  lookRight: playerRoleRef.current !== 'cop' && keys.has('KeyE'),
+                  lookRight: keys.has('KeyE'),
                 };
 
           const headstartFrozen =
@@ -2200,7 +2229,21 @@ export default function App() {
               }
             } else {
               cr.targetName = closestOpponent?.name ?? '';
-              cr.isBeingBusted = Boolean(closestOpponent && closestDist < 15.5);
+              cr.isBeingBusted = Boolean(closestOpponent && closestDist < 8.5);
+              const inHeliSpotlight =
+                heliActiveRef.current &&
+                !isSpectatingRef.current &&
+                Math.abs(player.x - heliSpotXRef.current) < 3.4 &&
+                Math.abs(player.z - heliSpotZRef.current) < 7.2;
+              cr.heliLockedOn = inHeliSpotlight;
+              if (
+                inHeliSpotlight &&
+                curPhase === 'playing' &&
+                elapsedSecRef.current >= heliLockPingAtRef.current
+              ) {
+                heliLockPingAtRef.current = elapsedSecRef.current + 0.78;
+                sound.playHeliLockPing();
+              }
 
               if (!wsConnectedRef.current) {
                 const hpRes = stepRobberPursuitHp({
@@ -2228,6 +2271,8 @@ export default function App() {
                 }
               }
             }
+          } else {
+            copsRobbersRef.current.heliLockedOn = false;
           }
 
           // Rival Overtake Bounty
@@ -2386,7 +2431,7 @@ export default function App() {
       const lookDir: -1 | 0 | 1 =
         keysForLook.has('KeyQ') && !keysForLook.has('KeyE')
           ? -1
-          : playerRoleRef.current !== 'cop' && keysForLook.has('KeyE') && !keysForLook.has('KeyQ')
+          : keysForLook.has('KeyE') && !keysForLook.has('KeyQ')
             ? 1
             : 0;
 
@@ -2430,6 +2475,7 @@ export default function App() {
           lightningAlpha: lightningAlphaRef.current,
           heliActive: heliActiveRef.current,
           heliSpotX: heliSpotXRef.current,
+          heliSpotZ: heliSpotZRef.current,
           empPulseAlpha: empPulseAlphaRef.current,
           pitRamActive: player.pitRamTimer > 0,
           spectateTarget,
@@ -2763,8 +2809,11 @@ export default function App() {
           onPlayerReturnLobby={handlePlayerReturnLobby}
           onResume={togglePause}
           onRestart={() => {
-            resetRunState(0);
-            setPhase('playing');
+            if (wsConnectedRef.current && isHostRef.current) {
+              mpRef.current?.sendLaunchRoom();
+            } else {
+              launchPlaying(0);
+            }
           }}
           onFinishRun={() => finishRun()}
           onReturnTitle={() => {
@@ -2784,7 +2833,7 @@ export default function App() {
         <RunSummaryModal
           summary={runSummary}
           onPlayAgain={() => {
-            if (wsConnectedRef.current && isHostRef.current && !isSoloRoomRef.current) {
+            if (wsConnectedRef.current && isHostRef.current) {
               mpRef.current?.sendLaunchRoom();
             } else {
               launchPlaying(0);

@@ -161,6 +161,7 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
 
 export type PvpCaughtMode = 'turn_cop' | 'spectate';
 export type AiCopHeatMode = 'static' | 'escalating';
+export type AiCopDifficulty = 'chill' | 'street' | 'pro' | 'hard';
 
 export interface RoomSettings {
   mapId: MapId;
@@ -174,8 +175,10 @@ export interface RoomSettings {
   startType: StartType;
   carClassFilter: CarClassFilter;
   aiBotsEnabled: boolean;
-  botCount: number; // 0..6 customizable bot count
+  botCount: number; // 0..6 customizable normal street AI bot count
   botDifficulties: BotDifficulty[]; // per-bot difficulty
+  aiCopCount?: number; // 1..6 AI Police pursuit units in cops_robbers
+  aiCopDifficulty?: AiCopDifficulty; // AI Police difficulty preset
   allowCarSwitch: boolean;
   passiveModeAllowed: boolean;
   antiCheeseShoulder: boolean;
@@ -201,6 +204,8 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   aiBotsEnabled: true,
   botCount: 3,
   botDifficulties: ['street', 'pro', 'chill', 'street', 'pro', 'wangan'],
+  aiCopCount: 2,
+  aiCopDifficulty: 'street',
   allowCarSwitch: true,
   passiveModeAllowed: true,
   antiCheeseShoulder: true,
@@ -259,7 +264,7 @@ export const GAME_MODES: Record<GameMode, GameModeMeta> = {
     label: 'Cops & Robbers (AI Patrol)',
     shortLabel: 'C&R AI COPS',
     durationSec: 300,
-    summary: 'Outrun relentless Keishicho AI Police Interceptors hunting all players!',
+    summary: '8s robber headstart — outrun escalating Keishicho AI Police patrols!',
     accent: '#ef4444',
   },
   cops_robbers_pvp: {
@@ -267,7 +272,7 @@ export const GAME_MODES: Record<GameMode, GameModeMeta> = {
     label: 'Cops & Robbers (Player Cop)',
     shortLabel: 'C&R PVP COP',
     durationSec: 300,
-    summary: '1 random human is picked as Cop! 5s headstart — busted Robbers switch to Cop!',
+    summary: '1 random human is picked as Cop! 10s headstart — busted Robbers switch to Cop!',
     accent: '#38bdf8',
   },
   crew_mode: {
@@ -694,8 +699,8 @@ export const PLAYER_CAR_PRESETS: Record<PlayerCarModel, PlayerCarPreset> = {
   },
 };
 
-export function createDefaultCustomization(model: PlayerCarModel = 'r32_blue'): PlayerCarCustomization {
-  const preset = PLAYER_CAR_PRESETS[model] ?? PLAYER_CAR_PRESETS.r32_blue;
+export function createDefaultCustomization(model: PlayerCarModel = 'jdm_sport_99'): PlayerCarCustomization {
+  const preset = PLAYER_CAR_PRESETS[model] ?? PLAYER_CAR_PRESETS.jdm_sport_99;
   return {
     model: preset.id,
     paintHex: preset.bodyHex,
@@ -920,6 +925,7 @@ export interface RemoteRacerState {
   role: PlayerRole;
   tagColor: string;
   isBot: boolean;
+  isCopUnit?: boolean;
   botDifficulty?: BotDifficulty;
   isHost: boolean;
   inLobby?: boolean;
@@ -956,8 +962,11 @@ export interface CopsRobbersState {
   bustedByName?: string;
   heatLevel?: number; // 1..5 in Escalating AI Heat mode
   heatProgress?: number; // 0..1 progress to next star
+  heatCooling?: boolean; // true while outrunning heat to drop stars
   heliActive?: boolean;
   heliSweepX?: number;
+  heliSpotZ?: number;
+  heliLockedOn?: boolean;
   empCooldown?: number;
   pitRamCooldown?: number;
   pitRamActive?: boolean;

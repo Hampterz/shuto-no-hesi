@@ -367,7 +367,7 @@ export function computeCarPerformance(
   drivetrain: DrivetrainMode = 'AWD',
   forceStock: boolean = false
 ): ComputedCarPerformance {
-  const preset = PLAYER_CAR_PRESETS[model] ?? PLAYER_CAR_PRESETS.r32_blue;
+  const preset = PLAYER_CAR_PRESETS[model] ?? PLAYER_CAR_PRESETS.jdm_sport_99;
 
   // Base chassis character (subtle, authentic JDM personality)
   const chassisBase = {

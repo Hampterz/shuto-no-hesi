@@ -14,10 +14,12 @@ import {
   createInitialPlayerState,
   getNpcMass,
   getRotatedNpcExtents,
+  isImmovableHeavyVehicle,
   resolveBotVsNpcCollisions,
   resolveRivalRamming,
   resolveRivalTrafficAvoidance,
   resolveSolidCollisions,
+  stepCockpitLookAngle,
   stepPlayerPhysics,
   updateProximityMultiplier,
 } from './physics';
@@ -29,12 +31,17 @@ import {
   isLaneBlockedByRoadHazard,
 } from './roadLayout';
 import {
+  AI_COP_DIFFICULTY_PROFILES,
+  AI_COP_HEADSTART_SEC,
+  COP_BOT_MODELS,
   PVP_COP_HEADSTART_SEC,
   REAR_COP_FORMATION,
   buildRoadblockNpcs,
   computeAiCopPursuitCommand,
   computeCopRamHpDamage,
   computeEscalatingHeatLevel,
+  stepDynamicHeatState,
+  stepHelicopterPursuit,
   stepRobberPursuitHp,
 } from './pursuit';
 import { SCORING_CONSTANTS, createInitialScoringState, evaluateTrafficScoring } from './scoring';
@@ -1491,7 +1498,8 @@ test('police siren clears nearby traffic within 38m radius without affecting dis
 
 test('AI cop pursuit brain spawns behind, chases target from rear, weaves around traffic, and eases when ahead', () => {
   assert.ok(REAR_COP_FORMATION.every(([, zOff]) => zOff < 0), 'All AI cops must spawn behind robbers');
-  assert.equal(PVP_COP_HEADSTART_SEC, 5);
+  assert.equal(AI_COP_HEADSTART_SEC, 8);
+  assert.equal(PVP_COP_HEADSTART_SEC, 10);
 
   const diff = { minSpeed: 195, maxSpeed: 245, weaveSkill: 0.72, chaseBonus: 18 };
   const traffic = createTrafficState();
@@ -2046,6 +2054,286 @@ test('NPC traffic avoids spawning or staying inside active JCT fork dividers and
     }
   }
 });
+
+test('heavy trucks and small/large buses are 100% immovable on crashes and multi-car pileups bound displacement without teleporting', () => {
+  const rand = makeSeededRand(777);
+  for (const heavyType of ['semi_truck', 'bus', 'box_truck', 'flatbed_truck', 'van', 'ambulance'] as const) {
+    assert.equal(isImmovableHeavyVehicle(heavyType), true);
+    const traffic = createTrafficState();
+    const heavy = spawnNpcAt(traffic, 2, 160, heavyType, rand);
+    const startX = heavy.x;
+    const player = createInitialPlayerState();
+    player.x = heavy.x + 0.4;
+    player.z = heavy.z - ((PLAYER_DIMENSIONS.length + NPC_DIMENSIONS[heavyType].length) * 0.5 - 0.4);
+    player.speedKmh = 285;
+    player.vx = 6;
+    resolveSolidCollisions(player, traffic.npcs, 'yokohane_tunnels', false);
+    assert.equal(heavy.x, startX, `${heavyType} X position must remain immovable on crash`);
+    assert.equal(heavy.crashVx ?? 0, 0, `${heavyType} crashVx must be 0`);
+    assert.equal(heavy.crashYawVel ?? 0, 0, `${heavyType} crashYawVel must be 0`);
+    assert.equal(heavy.yaw, 0, `${heavyType} must not spin sideways`);
+    assert.equal(Boolean(heavy.tunnelJackknife), false, `${heavyType} must not jackknife`);
+  }
+
+  // Multi-car pileup: 6 overlapping NPCs around player must not teleport player
+  const pileTraffic = createTrafficState();
+  for (let i = 0; i < 6; i++) {
+    const c = spawnNpcAt(pileTraffic, 2, 200 + (i % 2) * 1.1, 'sedan', rand);
+    c.x = (i % 3 === 0 ? -0.4 : 0.4);
+    c.yaw = 0.65;
+    c.speedKmh = 80;
+  }
+  const p = createInitialPlayerState();
+  p.x = 0.0;
+  p.z = 199.5;
+  p.speedKmh = 230;
+  const origX = p.x;
+  const origZ = p.z;
+  resolveSolidCollisions(p, pileTraffic.npcs, 'shuto_c1', false);
+  assert.ok(
+    Math.abs(p.x - origX) <= 1.5 && p.z >= origZ - 2.65 && p.z <= origZ + 1.05,
+    `Pileup collision displacement must stay bounded (dx=${(p.x - origX).toFixed(2)}, dz=${(p.z - origZ).toFixed(2)})`
+  );
+});
+
+test('dynamic heat climbs under pursuit, cools when escaping, chopper speed is outrunnable, and AI cops execute ambush & PIT tactics', () => {
+  assert.equal(resolveGlbKeyForCar(COP_BOT_MODELS[0], 'cop'), 'cop_gallo_99');
+  assert.equal(resolveGlbKeyForCar(COP_BOT_MODELS[1], 'cop'), 'cop_thunderbolt_96');
+
+  // High-speed nonstop fleeing climbs Wanted Stars even out of cop range; slowing down out of sight cools heat
+  let speedRunMeter = 10;
+  for (let i = 0; i < 48; i++) {
+    const fleeUp = stepDynamicHeatState({
+      heatMeter: speedRunMeter,
+      mode: 'escalating',
+      baseCopCount: 2,
+      dt: 0.25,
+      closestCopDist: 160,
+      inHeliBeam: false,
+      robberSpeedKmh: 245,
+      recentlyRammed: false,
+      difficulty: 'street',
+    });
+    speedRunMeter = fleeUp.heatMeter;
+  }
+  assert.ok(
+    speedRunMeter > 35,
+    `Continuous 245 km/h fleeing must climb Wanted Stars over time (got ${speedRunMeter.toFixed(1)})`
+  );
+
+  // Escalate heat while close to cops, then cool down once laying low (<170 km/h) far away
+  let meter = 15;
+  for (let i = 0; i < 40; i++) {
+    const up = stepDynamicHeatState({
+      heatMeter: meter,
+      mode: 'escalating',
+      baseCopCount: 2,
+      dt: 0.25,
+      closestCopDist: 10,
+      inHeliBeam: true,
+      robberSpeedKmh: 225,
+      recentlyRammed: i === 5,
+      difficulty: 'street',
+    });
+    meter = up.heatMeter;
+  }
+  assert.ok(meter > 65, `Sustained chase + heli beam must raise heat meter above 65 (got ${meter.toFixed(1)})`);
+
+  let coolingSeen = false;
+  for (let i = 0; i < 60; i++) {
+    const down = stepDynamicHeatState({
+      heatMeter: meter,
+      mode: 'escalating',
+      baseCopCount: 2,
+      dt: 0.25,
+      closestCopDist: 150,
+      inHeliBeam: false,
+      robberSpeedKmh: 140,
+      recentlyRammed: false,
+      difficulty: 'street',
+    });
+    meter = down.heatMeter;
+    if (down.isCooling) coolingSeen = true;
+  }
+  assert.equal(coolingSeen, true, 'Laying low out of cop sight must trigger cooling');
+  assert.ok(meter < 20, `Cooling for 15s while laying low must drop heat meter below 20 (got ${meter.toFixed(1)})`);
+  assert.equal(createDefaultCustomization().model, 'jdm_sport_99');
+
+  // World-Z Helicopter pursuit caps below 315 km/h NOS burst so robber pulls out of spotlight beam
+  let heliX = 0;
+  let heliZ = 500;
+  let heliSpeed = 240;
+  let sweep = 0;
+  let targetZ = 500;
+  for (let i = 0; i < 120; i++) {
+    targetZ += (318 / 3.6) * 0.05; // 197 MPH NOS sprint
+    const h = stepHelicopterPursuit({
+      active: true,
+      heliX,
+      heliZ,
+      heliSpeedKmh: heliSpeed,
+      sweepPhase: sweep,
+      targetX: 0,
+      targetZ,
+      targetSpeedKmh: 318,
+      dt: 0.05,
+      difficulty: 'street',
+    });
+    heliX = h.heliX;
+    heliZ = h.heliZ;
+    heliSpeed = h.heliSpeedKmh;
+    sweep = h.sweepPhase;
+  }
+  assert.ok(
+    heliSpeed <= AI_COP_DIFFICULTY_PROFILES.street.heliSpeedKmh + 1,
+    `Chopper airspeed (${heliSpeed.toFixed(1)}) must not magically match 318 km/h NOS`
+  );
+  assert.ok(
+    targetZ - heliZ > 15,
+    `Robber boosting at 318 km/h must pull away from helicopter spotlight (gap=${(targetZ - heliZ).toFixed(1)}m)`
+  );
+
+  // AI Police tactics: PIT ram behind target, brake-box ahead, shoulder ambush wait -> launch
+  const pitCmd = computeAiCopPursuitCommand({
+    cop: { x: 1.8, z: 492, speedKmh: 215 },
+    target: { x: -3.2, z: 500, speedKmh: 205 },
+    copIndex: 0,
+    totalCops: 2,
+    diff: AI_COP_DIFFICULTY_PROFILES.pro,
+    npcs: [],
+    mapId: 'shuto_c1',
+  });
+  assert.equal(pitCmd.tactic, 'pit_ram');
+  assert.equal(pitCmd.targetX, -3.2);
+
+  const boxCmd = computeAiCopPursuitCommand({
+    cop: { x: 0, z: 525, speedKmh: 220 },
+    target: { x: 3.6, z: 500, speedKmh: 205 },
+    copIndex: 0,
+    totalCops: 2,
+    diff: AI_COP_DIFFICULTY_PROFILES.pro,
+    npcs: [],
+    mapId: 'shuto_c1',
+  });
+  assert.equal(boxCmd.tactic, 'brake_box');
+  assert.ok(boxCmd.desiredSpeedKmh < 205, 'Cop ahead of robber must brake-check instead of racing away');
+
+  const ambushWait = computeAiCopPursuitCommand({
+    cop: { x: 8.2, z: 720, speedKmh: 0, isAmbushUnit: true },
+    target: { x: 0, z: 500, speedKmh: 220 },
+    copIndex: 1,
+    totalCops: 2,
+    diff: AI_COP_DIFFICULTY_PROFILES.hard,
+    npcs: [],
+    mapId: 'shuto_c1',
+  });
+  assert.equal(ambushWait.tactic, 'ambush_wait');
+  assert.equal(ambushWait.desiredSpeedKmh, 0);
+
+  const ambushLaunch = computeAiCopPursuitCommand({
+    cop: { x: 8.2, z: 580, speedKmh: 0, isAmbushUnit: true },
+    target: { x: -1.8, z: 500, speedKmh: 220 },
+    copIndex: 1,
+    totalCops: 2,
+    diff: AI_COP_DIFFICULTY_PROFILES.hard,
+    npcs: [],
+    mapId: 'shuto_c1',
+  });
+  assert.equal(ambushLaunch.tactic, 'ambush_launch');
+  assert.equal(ambushLaunch.targetX, -1.8);
+  assert.ok(ambushLaunch.desiredSpeedKmh > 180);
+});
+
+test('Ramp Up scales cop units strictly by stars (1-5), nerfed cop speed is outrunnable, phantom range does not drain HP, and cockpit Q/E rotates 360', () => {
+  const star1 = stepDynamicHeatState({
+    heatMeter: 5,
+    mode: 'escalating',
+    baseCopCount: 6,
+    dt: 0,
+    closestCopDist: 50,
+    inHeliBeam: false,
+    robberSpeedKmh: 200,
+    recentlyRammed: false,
+    difficulty: 'street',
+  });
+  const star3 = stepDynamicHeatState({
+    heatMeter: 50,
+    mode: 'escalating',
+    baseCopCount: 6,
+    dt: 0,
+    closestCopDist: 50,
+    inHeliBeam: false,
+    robberSpeedKmh: 200,
+    recentlyRammed: false,
+    difficulty: 'street',
+  });
+  const star5 = stepDynamicHeatState({
+    heatMeter: 92,
+    mode: 'escalating',
+    baseCopCount: 1,
+    dt: 0,
+    closestCopDist: 50,
+    inHeliBeam: false,
+    robberSpeedKmh: 200,
+    recentlyRammed: false,
+    difficulty: 'hard',
+  });
+  const static4 = stepDynamicHeatState({
+    heatMeter: 92,
+    mode: 'static',
+    baseCopCount: 4,
+    dt: 0,
+    closestCopDist: 50,
+    inHeliBeam: false,
+    robberSpeedKmh: 200,
+    recentlyRammed: false,
+    difficulty: 'street',
+  });
+  assert.equal(star1.targetCopCount, 1);
+  assert.equal(star3.targetCopCount, 3);
+  assert.equal(star5.targetCopCount, 6);
+  assert.equal(static4.targetCopCount, 4);
+
+  // Nerfed AI cop respects maxSpeed cap even when robber boosts 325 km/h
+  const fastEscape = computeAiCopPursuitCommand({
+    cop: { x: 0, z: 420, speedKmh: 230 },
+    target: { x: 0, z: 500, speedKmh: 325 },
+    copIndex: 0,
+    totalCops: 2,
+    diff: AI_COP_DIFFICULTY_PROFILES.street,
+    npcs: [],
+    mapId: 'shuto_c1',
+    heatSpeedBonusKmh: 5,
+  });
+  assert.ok(
+    fastEscape.desiredSpeedKmh <= AI_COP_DIFFICULTY_PROFILES.street.maxSpeed + 6,
+    `Street cop (${fastEscape.desiredSpeedKmh}) must not rubberband to 325 km/h`
+  );
+
+  // Cop 12m behind at 210 km/h must NOT phantom-drain robber HP
+  const phantomCheck = stepRobberPursuitHp({
+    hp: 100,
+    wasPursued: false,
+    closestCopDist: 12.0,
+    robberSpeedKmh: 210,
+    dt: 0.2,
+  });
+  assert.equal(phantomCheck.hp, 100);
+  assert.equal(phantomCheck.isBeingBusted, false);
+
+  // 360-degree Q/E cockpit look sweeps past 180° (PI) smoothly and centers to nearest 2*PI
+  let yaw = 0;
+  for (let i = 0; i < 30; i++) {
+    yaw = stepCockpitLookAngle(yaw, -1, 0.05); // holding Q for 1.5s -> > 4.1 rad (> 235 deg)
+  }
+  assert.ok(yaw > Math.PI, `Holding Q for 1.5s must rotate past 180 degrees (got ${yaw.toFixed(2)} rad)`);
+  for (let i = 0; i < 40; i++) {
+    yaw = stepCockpitLookAngle(yaw, 0, 0.05);
+  }
+  assert.ok(Math.abs(yaw - Math.PI * 2) < 0.05, `Releasing Q after >180 deg must settle cleanly to 2*PI (${yaw.toFixed(2)})`);
+});
+
+
 
 
 

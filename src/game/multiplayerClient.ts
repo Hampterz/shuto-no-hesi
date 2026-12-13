@@ -50,8 +50,11 @@ export interface MultiplayerCallbacks {
     globalPaused: boolean;
     globalPausedBy: string;
     heatLevel: 1 | 2 | 3 | 4 | 5;
+    heatProgress: number;
+    heatCooling: boolean;
     heliActive: boolean;
     heliSpotX: number;
+    heliSpotZ: number;
     crewState: CrewModeState;
   }) => void;
   onRoomLaunch?: (info: {
@@ -95,7 +98,7 @@ export class MultiplayerClient {
   public roomPhase: 'lobby' | 'racing' = 'lobby';
   public isHost = false;
   public playerName = 'NIGHT_RUNNER';
-  public carModel: PlayerCarModel = 'r32_blue';
+  public carModel: PlayerCarModel = 'jdm_sport_99';
   public customization?: PlayerCarCustomization;
   public preferredRole?: PlayerRole;
   public pendingCreateSettings?: Partial<RoomSettings>;
@@ -381,8 +384,11 @@ export class MultiplayerClient {
                 globalPaused: Boolean(msg.globalPaused),
                 globalPausedBy: String(msg.globalPausedBy || ''),
                 heatLevel: safeHeat,
+                heatProgress: Number(msg.heatProgress ?? 0),
+                heatCooling: Boolean(msg.heatCooling),
                 heliActive: Boolean(msg.heliActive),
                 heliSpotX: Number(msg.heliSpotX || 0),
+                heliSpotZ: Number(msg.heliSpotZ || 0),
                 crewState: (msg.crewState as CrewModeState) ?? {
                   crewScore: 0,
                   crewCombo: 1.0,

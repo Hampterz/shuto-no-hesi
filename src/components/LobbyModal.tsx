@@ -19,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  AiCopDifficulty,
   AiCopHeatMode,
   BotDifficulty,
   CarClassFilter,
@@ -175,13 +176,20 @@ const AI_COP_HEAT_OPTIONS: Array<{ id: AiCopHeatMode; label: string; tip: string
   {
     id: 'escalating',
     label: 'ESCALATING 1★→5★',
-    tip: 'Wanted heat ramps up over time: 1-2★ rear cruisers, 3★ rolling roadblocks & flare chokepoints, 4-5★ twin Interceptor bosses + EMP + sweeping Helicopter spotlight!',
+    tip: 'Wanted heat climbs during active pursuit and cools down when you shake the cops: 1-2★ cruisers & shoulder ambushes, 3★ rolling roadblocks, 4-5★ Interceptors + Helicopter!',
   },
   {
     id: 'static',
     label: 'STATIC PATROL',
     tip: 'Classic steady Keishicho patrol chase from behind without escalating roadblocks or helicopter spotlights.',
   },
+];
+
+const AI_COP_DIFFICULTY_OPTIONS: Array<{ id: AiCopDifficulty; label: string; color: string; tip: string }> = [
+  { id: 'chill', label: 'CHILL', color: '#4ade80', tip: 'Forgiving cruisers (up to ~154 MPH) with lighter PIT aggression and slower chopper airspeed.' },
+  { id: 'street', label: 'STREET', color: '#38bdf8', tip: 'Balanced Keishicho pursuit (up to ~175 MPH) with active PIT rams, EMPs, and lane boxing.' },
+  { id: 'pro', label: 'PRO', color: '#fde047', tip: 'Relentless interceptors (up to ~195 MPH) staging shoulder ambushes ahead and fast flanking pins.' },
+  { id: 'hard', label: 'HARD', color: '#f43f5e', tip: 'Maximum lockdown units (up to ~214 MPH) with ruthless PIT slams, quick EMPs, and fast chopper pursuit.' },
 ];
 
 const PVP_CAUGHT_OPTIONS: Array<{ id: PvpCaughtMode; label: string; tip: string }> = [
@@ -783,6 +791,86 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                           );
                         })}
                       </div>
+
+                      {/* AI Police Difficulty & Unit Count */}
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-1">
+                        <div className="sm:col-span-7">
+                          <div className="font-retro text-[11.5px] text-rose-200 mb-1">
+                            AI COP DIFFICULTY
+                          </div>
+                          <div className="grid grid-cols-4 gap-1" data-testid="ai-cop-difficulty-selector">
+                            {AI_COP_DIFFICULTY_OPTIONS.map((opt) => {
+                              const active = (settings.aiCopDifficulty ?? 'street') === opt.id;
+                              return (
+                                <SettingTooltip key={opt.id} text={opt.tip}>
+                                  <button
+                                    type="button"
+                                    disabled={!canEdit}
+                                    onMouseEnter={() => setHoverTip(`AI COP DIFFICULTY (${opt.label}): ${opt.tip}`)}
+                                    onClick={() => applyPatch({ aiCopDifficulty: opt.id })}
+                                    className={`w-full py-1.5 border font-pixel text-[6px] ${
+                                      active
+                                        ? 'bg-[#2a121a] text-white'
+                                        : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                                    } disabled:cursor-not-allowed`}
+                                    style={active ? { borderColor: opt.color, color: opt.color } : undefined}
+                                    data-testid={`ai-cop-diff-${opt.id}`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                </SettingTooltip>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="sm:col-span-5">
+                          <div className="font-retro text-[11.5px] text-sky-200 mb-1">
+                            {(settings.aiCopHeatMode ?? 'escalating') === 'escalating'
+                              ? 'AI POLICE UNITS (SCALES 1★→5★)'
+                              : `AI POLICE UNITS (${settings.aiCopCount ?? 2}/6)`}
+                          </div>
+                          {(settings.aiCopHeatMode ?? 'escalating') === 'escalating' ? (
+                            <SettingTooltip text="Ramp Up mode deploys 1 cop at 1★, 2 at 2★, 3 at 3★, 4 at 4★, and 5-6 at 5★ automatically.">
+                              <div
+                                className="w-full py-1.5 px-2 border border-amber-400/65 bg-[#1b1208] font-pixel text-[6px] text-amber-200 text-center"
+                                data-testid="ai-cop-ramp-badge"
+                              >
+                                AUTO BY STARS: 1★→5★ (1–6 COPS)
+                              </div>
+                            </SettingTooltip>
+                          ) : (
+                            <div className="grid grid-cols-6 gap-1" data-testid="ai-cop-count-selector">
+                              {[1, 2, 3, 4, 5, 6].map((n) => {
+                                const active = (settings.aiCopCount ?? 2) === n;
+                                return (
+                                  <SettingTooltip
+                                    key={n}
+                                    text={`Deploy ${n} Keishicho AI interceptor unit${n > 1 ? 's' : ''} (separate from street AI racer bots).`}
+                                  >
+                                    <button
+                                      type="button"
+                                      disabled={!canEdit}
+                                      onMouseEnter={() =>
+                                        setHoverTip(`AI POLICE UNITS: Deploy ${n} pursuing Keishicho interceptor unit${n > 1 ? 's' : ''}.`)
+                                      }
+                                      onClick={() => applyPatch({ aiCopCount: n })}
+                                      className={`w-full py-1.5 border font-pixel text-[6.5px] ${
+                                        active
+                                          ? 'border-sky-400 bg-[#102b4f] text-white'
+                                          : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                                      } disabled:cursor-not-allowed`}
+                                      data-testid={`ai-cop-count-${n}`}
+                                    >
+                                      {n}
+                                    </button>
+                                  </SettingTooltip>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   )}
 
@@ -1172,7 +1260,9 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-pixel text-[7.5px] text-emerald-300 flex items-center gap-1.5">
                       <Bot className="w-3.5 h-3.5" />
-                      AI BOTS ({effectiveBotCount}/6)
+                      {settings.gameMode === 'cops_robbers' || settings.gameMode === 'cops_robbers_pvp'
+                        ? `STREET AI BOTS (${effectiveBotCount}/6)`
+                        : `AI BOTS (${effectiveBotCount}/6)`}
                     </span>
                     <div className="flex items-center gap-1">
                       <SettingTooltip text="Add an AI rival driver to the expressway grid (up to 6 bots).">

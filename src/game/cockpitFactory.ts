@@ -429,9 +429,9 @@ export function buildJdmCockpit(
   leftMirrorTex: THREE.Texture,
   rightMirrorTex: THREE.Texture
 ): CockpitRig {
-  const preset = PLAYER_CAR_PRESETS[initialModel] ?? PLAYER_CAR_PRESETS.r32_blue;
+  const preset = PLAYER_CAR_PRESETS[initialModel] ?? PLAYER_CAR_PRESETS.jdm_sport_99;
   let activeProfile: CarInteriorProfile =
-    CAR_INTERIOR_PROFILES[initialModel] ?? CAR_INTERIOR_PROFILES.r32_blue;
+    CAR_INTERIOR_PROFILES[initialModel] ?? CAR_INTERIOR_PROFILES.jdm_sport_99;
   const group = new THREE.Group();
 
   const carbonTex = createCarbonWeaveTexture();
@@ -1418,8 +1418,8 @@ export function buildJdmCockpit(
   };
 
   const applyCarTheme = (model: PlayerCarModel, paintHex?: string, role?: PlayerRole) => {
-    const p = PLAYER_CAR_PRESETS[model] ?? PLAYER_CAR_PRESETS.r32_blue;
-    activeProfile = CAR_INTERIOR_PROFILES[model] ?? CAR_INTERIOR_PROFILES.r32_blue;
+    const p = PLAYER_CAR_PRESETS[model] ?? PLAYER_CAR_PRESETS.jdm_sport_99;
+    activeProfile = CAR_INTERIOR_PROFILES[model] ?? CAR_INTERIOR_PROFILES.jdm_sport_99;
     paintMat.color.set(role === 'cop' ? '#f8fafc' : paintHex || p.bodyHex);
     dashMat.color.setHex(activeProfile.dashBaseHex);
     carbonMat.color.setHex(activeProfile.dashTrimHex);

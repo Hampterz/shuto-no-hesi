@@ -571,7 +571,7 @@ function getFullUnderglowTexture(hex: string): THREE.CanvasTexture {
 
 function addFullCarUnderglow(
   chassisGroup: THREE.Group,
-  bodyGroup: THREE.Group,
+  _bodyGroup: THREE.Group,
   W: number,
   L: number,
   glowHex: string,
@@ -589,33 +589,12 @@ function addFullCarUnderglow(
     polygonOffsetUnits: -1,
   });
   const underglowPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(W * 2.58, L * 1.68),
+    new THREE.PlaneGeometry(W * 2.68, L * 1.72),
     underglowMat
   );
   underglowPlane.rotation.x = -Math.PI / 2;
   underglowPlane.position.set(0, 0.038, 0);
   chassisGroup.add(underglowPlane);
-
-  // 4 sleek underbody neon tubes tucked cleanly under the rocker sills, front splitter & rear diffuser
-  const tubeMat = new THREE.MeshBasicMaterial({
-    color: glowHex,
-    toneMapped: false,
-    transparent: true,
-    opacity: 0.85,
-  });
-  const sideLen = L * 0.52;
-  const frontRearW = W * 0.64;
-  for (const sx of [-W * 0.42, W * 0.42]) {
-    const sideTube = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.022, sideLen), tubeMat);
-    sideTube.position.set(sx, 0.13, 0);
-    bodyGroup.add(sideTube);
-  }
-  const frontTube = new THREE.Mesh(new THREE.BoxGeometry(frontRearW, 0.022, 0.028), tubeMat);
-  frontTube.position.set(0, 0.13, -L * 0.41);
-  bodyGroup.add(frontTube);
-  const rearTube = new THREE.Mesh(new THREE.BoxGeometry(frontRearW, 0.022, 0.028), tubeMat);
-  rearTube.position.set(0, 0.13, L * 0.41);
-  bodyGroup.add(rearTube);
 
   return underglowMat;
 }
@@ -935,12 +914,6 @@ export function buildJdmPlayerCar(
     const L = glbSpec.targetLength;
     const rearZ = L * 0.5;
 
-    if (isRobber) {
-      const outlawMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, toneMapped: false });
-      const rearStrip = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.035, 0.05), outlawMat);
-      rearStrip.position.set(0, 0.28, rearZ + 0.02);
-      bodyGroup.add(rearStrip);
-    }
 
     const flamePalette =
       custom.flameColor === 'cyan'
@@ -1244,12 +1217,6 @@ export function buildJdmPlayerCar(
       upright.position.set(bx, 0.39, -L * 0.5 - 0.10);
       bodyGroup.add(upright);
     }
-  } else if (isRobber) {
-    // Street Outlaw neon rear diffuser & side accent badge so cops can spot targets cleanly!
-    const outlawMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, toneMapped: false });
-    const rearStrip = new THREE.Mesh(new THREE.BoxGeometry(W * 0.72, 0.035, 0.05), outlawMat);
-    rearStrip.position.set(0, 0.31, L * 0.5 + 0.02);
-    bodyGroup.add(rearStrip);
   }
 
   // Sculpted downward-sloping nose/hood (top rises from beltY+0.00 at front to beltY+0.12 at cowl)

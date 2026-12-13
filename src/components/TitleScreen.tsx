@@ -43,7 +43,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onStartSolo,
 }) => {
   const [copiedTarget, setCopiedTarget] = useState<'local' | 'render' | null>(null);
-  const preset = PLAYER_CAR_PRESETS[customization.model] ?? PLAYER_CAR_PRESETS.rx7_yellow;
+  const preset = PLAYER_CAR_PRESETS[customization.model] ?? PLAYER_CAR_PRESETS.jdm_sport_99;
   const modeMeta = GAME_MODES[settings.gameMode] ?? GAME_MODES.endless;
   const mapMeta = MAP_PRESETS[settings.mapId] ?? MAP_PRESETS.shuto_c1;
   const inActiveLobby = Boolean(roomCode && roomCode.trim().length > 0);

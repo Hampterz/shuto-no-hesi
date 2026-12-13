@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildJdmCockpit, CockpitRig } from './cockpitFactory';
-import { resolveRivalTrafficAvoidance } from './physics';
+import { getRotatedNpcExtents, resolveRivalTrafficAvoidance, stepCockpitLookAngle } from './physics';
 import {
   createBarricadeStripeTexture,
   createBuildingFacadeTexture,
@@ -20,7 +20,9 @@ import {
   GraphicsSettings,
   HIGHWAY_CONFIG,
   MapId,
+  NPC_DIMENSIONS,
   NpcVehicle,
+  PLAYER_DIMENSIONS,
   PixelResolution,
   PlayerCarCustomization,
   PlayerCarModel,
@@ -50,7 +52,7 @@ export interface SceneRenderState {
   constructionZonesEnabled?: boolean;
   rideHeightOffset?: number;
   cameraMode: CameraMode;
-  lookDir: -1 | 0 | 1; // Q / E quick-look in cockpit mode
+  lookDir: -1 | 0 | 1; // Q / E 360-degree quick-look in chase & cockpit modes
   npcs: NpcVehicle[];
   remoteRacers: RemoteRacerState[];
   popups: ScorePopupEvent[];
@@ -68,6 +70,7 @@ export interface SceneRenderState {
   lightningAlpha?: number;
   heliActive?: boolean;
   heliSpotX?: number;
+  heliSpotZ?: number;
   empPulseAlpha?: number;
   pitRamActive?: boolean;
   spectateTarget?: { id: string; x: number; z: number; yaw: number; speedKmh: number } | null;
@@ -155,9 +158,9 @@ interface WindshieldDrop {
 }
 
 const RES_DIMENSIONS: Record<PixelResolution, [number, number]> = {
-  '16bit': [480, 270],
-  '32bit': [854, 480],
-  crisp: [1280, 720],
+  '16bit': [640, 360],
+  '32bit': [1024, 576],
+  crisp: [1366, 768],
 };
 
 interface RemoteRigEntry {
@@ -186,7 +189,7 @@ function makeCarBuildKey(
 }
 
 const SEGMENT_LENGTH = 22;
-const SEGMENT_COUNT = 34;
+const SEGMENT_COUNT = 40;
 const GANTRY_SPACING = 118;
 const GANTRY_COUNT = 6;
 const BUILDING_SPAN = 640;
@@ -396,7 +399,7 @@ export class ShutoScene {
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(65, 16 / 9, 0.08, 1200);
+    this.camera = new THREE.PerspectiveCamera(65, 16 / 9, 0.08, 1450);
     this.camera.position.set(0, 2.65, 6.4);
 
     // 3-point atmospheric lighting rig
@@ -418,8 +421,8 @@ export class ShutoScene {
       fog: false,
       depthWrite: false,
     });
-    this.skyMesh = new THREE.Mesh(new THREE.PlaneGeometry(1700, 680), this.skyMat);
-    this.skyMesh.position.set(0, 140, -840);
+    this.skyMesh = new THREE.Mesh(new THREE.PlaneGeometry(1950, 760), this.skyMat);
+    this.skyMesh.position.set(0, 140, -920);
     this.skyMesh.renderOrder = -10;
     this.scene.add(this.skyMesh);
 
@@ -1564,17 +1567,17 @@ export class ShutoScene {
   private computeFogRange(preset: WeatherPreset, viewDist: GraphicsSettings['viewDistance']): [number, number] {
     const cfg = WEATHER_PRESETS[preset];
     if (preset === 'pitch_black_night') {
-      if (viewDist === 'ultra') return [36, 225];
-      if (viewDist === 'far') return [30, 180];
-      return [24, 140];
+      if (viewDist === 'ultra') return [42, 295];
+      if (viewDist === 'far') return [34, 235];
+      return [24, 150];
     }
     if (viewDist === 'ultra') {
-      return [cfg.fogNear * 1.9, cfg.fogFar * 2.45];
+      return [cfg.fogNear * 2.25, cfg.fogFar * 2.85];
     }
     if (viewDist === 'far') {
-      return [cfg.fogNear * 1.4, cfg.fogFar * 1.72];
+      return [cfg.fogNear * 1.65, cfg.fogFar * 2.15];
     }
-    return [cfg.fogNear, cfg.fogFar * 1.05];
+    return [cfg.fogNear, cfg.fogFar * 1.15];
   }
 
   public applyWeather(preset: WeatherPreset): void {
@@ -1865,9 +1868,19 @@ export class ShutoScene {
     this.hazardBeaconMat.color.setHex(hazardBlink ? 0xff9800 : 0x7c2d12);
     this.constructionArrowMatShared.color.setHex(hazardBlink ? 0xfbbf24 : 0x78350f);
 
+    if (state.phase === 'title') {
+      this.smoothLookAngle = 0;
+    } else {
+      this.smoothLookAngle = stepCockpitLookAngle(this.smoothLookAngle, state.lookDir, clampedDt);
+    }
+    const lookBackRatio = state.phase !== 'title' ? Math.max(0, -Math.cos(this.smoothLookAngle)) : 0;
+    const sideLookRatio = state.phase !== 'title' ? Math.abs(Math.sin(this.smoothLookAngle)) : 0;
+    const isLookingAround = state.phase !== 'title' && Math.abs(this.smoothLookAngle) > 0.12;
+
     // 1. Update recycled dynamic variable-lane 3D curved + elevated highway segments & setpieces!
     const activeSegCount =
-      gfx.viewDistance === 'ultra' ? SEGMENT_COUNT : gfx.viewDistance === 'far' ? 27 : 19;
+      gfx.viewDistance === 'ultra' ? SEGMENT_COUNT : gfx.viewDistance === 'far' ? 33 : 22;
+    const rearSegs = Math.round(4 + lookBackRatio * 14 + sideLookRatio * 4);
     const baseSegIndex = Math.floor(playerZ / SEGMENT_LENGTH);
     for (let i = 0; i < this.roadSegments.length; i++) {
       const seg = this.roadSegments[i];
@@ -1876,7 +1889,7 @@ export class ShutoScene {
         continue;
       }
       seg.group.visible = true;
-      const worldSegIdx = baseSegIndex + (i - 4);
+      const worldSegIdx = baseSegIndex + (i - rearSegs);
       const segWorldZ = worldSegIdx * SEGMENT_LENGTH;
       const relZ = -(segWorldZ - playerZ);
       const curveX = roadCurveOffset(segWorldZ, mapId) - baseCurve;
@@ -2008,9 +2021,10 @@ export class ShutoScene {
 
     // 2. Update overhead highway gantries (hidden inside tunnels!)
     const baseGantryIdx = Math.floor(playerZ / GANTRY_SPACING);
+    const rearGantries = lookBackRatio > 0.35 ? 3 : 1;
     for (let i = 0; i < this.gantries.length; i++) {
       const g = this.gantries[i];
-      const worldGantryIdx = baseGantryIdx + i - 1;
+      const worldGantryIdx = baseGantryIdx + i - rearGantries;
       const worldZ = worldGantryIdx * GANTRY_SPACING + 48;
       const relZ = -(worldZ - playerZ);
       const curveX = roadCurveOffset(worldZ, mapId) - baseCurve;
@@ -2024,10 +2038,11 @@ export class ShutoScene {
     }
 
     // 3. Update flanking Tokyo skyline buildings (shift left buildings further left when 2-lane oncoming side is ON!)
+    const behindBuildingMargin = 75 + lookBackRatio * 240;
     for (let i = 0; i < this.buildings.length; i++) {
       const b = this.buildings[i];
       const mod = ((b.baseZ - playerZ) % BUILDING_SPAN + BUILDING_SPAN) % BUILDING_SPAN;
-      const aheadDist = mod - 75;
+      const aheadDist = mod - behindBuildingMargin;
       const worldZ = playerZ + aheadDist;
       const relZ = -aheadDist;
       const curveX = roadCurveOffset(worldZ, mapId) - baseCurve;
@@ -2049,11 +2064,15 @@ export class ShutoScene {
     // Steady suspension height — zero synthetic vertical sine hop!
     this.playerRig.bodyGroup.position.y = baseBodyY;
 
-    // 4B. Police Helicopter Sweeping Spotlight Cone (Heat 4-5★)
+    // 4B. Police Helicopter Sweeping Spotlight Cone (Heat 4-5★ — moves in real world Z so 185+ MPH NOS outruns it!)
     if (state.heliActive && state.phase === 'playing') {
       this.heliSpotlightGroup.visible = true;
       const hx = state.heliSpotX ?? 0;
-      this.heliSpotlightGroup.position.set(hx, 0, -2.5);
+      const hz = state.heliSpotZ ?? playerZ;
+      const hRelZ = -(hz - playerZ);
+      const hCurveX = roadCurveOffset(hz, mapId) - baseCurve;
+      const hRelY = roadElevationAtZ(hz, mapId) - baseElev;
+      this.heliSpotlightGroup.position.set(hCurveX + hx, hRelY, hRelZ);
       this.heliSpotLight.intensity = isDarkNight ? 36 : 24;
     } else {
       this.heliSpotlightGroup.visible = false;
@@ -2330,8 +2349,8 @@ export class ShutoScene {
 
     // 5. Sync Procedural 16-Archetype NPC Traffic Meshes with PER-PLAYER INDEPENDENT DYNAMIC LOD & REAR CULLING!
     const maxNpcDrawAhead =
-      gfx.viewDistance === 'ultra' ? 430 : gfx.viewDistance === 'far' ? 315 : 225;
-    const maxNpcDrawBehind = isCockpit ? 128 : 20; // Chase cam NEVER renders cars behind the camera!
+      gfx.viewDistance === 'ultra' ? 480 : gfx.viewDistance === 'far' ? 410 : 280;
+    const maxNpcDrawBehind = isCockpit || isLookingAround ? 240 : 20;
 
     this.activeNpcIds.clear();
     for (let i = 0; i < state.npcs.length; i++) {
@@ -2458,7 +2477,8 @@ export class ShutoScene {
           entry.smoothZ += (entry.smoothSpeedKmh / 3.6) * clampedDt;
         }
 
-        const packetAge = Math.min(0.2, Math.max(0, state.elapsedSec - entry.lastPacketSec));
+        const maxPredAge = remoteRole === 'cop' ? 0.05 : 0.12;
+        const packetAge = Math.min(maxPredAge, Math.max(0, state.elapsedSec - entry.lastPacketSec));
         const predictedServerZ = r.z + (r.speedKmh / 3.6) * packetAge;
         const zDiff = predictedServerZ - entry.smoothZ;
 
@@ -2473,18 +2493,59 @@ export class ShutoScene {
         }
 
         if (state.phase !== 'paused') {
-          resolveRivalTrafficAvoidance(entry, r.x, state.npcs, clampedDt, mapId, state.oncomingTraffic, {
-            roadSplitsEnabled: state.roadSplitsEnabled,
-            constructionZonesEnabled: state.constructionZonesEnabled,
-          });
-          if (Math.abs(entry.avoidOffsetX) < 0.25) {
-            entry.smoothYaw += (r.yaw - entry.smoothYaw) * (1 - Math.exp(-8.5 * clampedDt));
+          if (remoteRole === 'cop') {
+            // AI/PvP Police units follow direct pursuit/ram lines, while staying solidly separated from NPC traffic!
+            entry.avoidOffsetX = 0;
+            entry.smoothX += (r.x - entry.smoothX) * (1 - Math.exp(-10.5 * clampedDt));
+            entry.smoothYaw += (r.yaw - entry.smoothYaw) * (1 - Math.exp(-10.5 * clampedDt));
+            const copRoad = getRoadBoundsAtZ(entry.smoothZ, mapId, {
+              roadSplitsEnabled: state.roadSplitsEnabled,
+              constructionZonesEnabled: state.constructionZonesEnabled,
+            });
+            const cMinX = state.oncomingTraffic
+              ? copRoad.leftEdgeX - 9.0 + PLAYER_DIMENSIONS.width * 0.5 + 0.1
+              : copRoad.leftEdgeX + PLAYER_DIMENSIONS.width * 0.5 + 0.1;
+            const cMaxX = copRoad.rightEdgeX - PLAYER_DIMENSIONS.width * 0.5 - 0.1;
+            for (let pass = 0; pass < 2; pass++) {
+              for (let nIdx = 0; nIdx < state.npcs.length; nIdx++) {
+                const npc = state.npcs[nIdx];
+                const npcExt = getRotatedNpcExtents(NPC_DIMENSIONS[npc.type], npc.yaw);
+                const hW = PLAYER_DIMENSIONS.width * 0.5 + npcExt.halfW + 0.06;
+                const hL = PLAYER_DIMENSIONS.length * 0.5 + npcExt.halfL + 0.08;
+                const dx = entry.smoothX - npc.x;
+                const dz = entry.smoothZ - npc.z;
+                if (Math.abs(dx) < hW && Math.abs(dz) < hL) {
+                  const pX = hW - Math.abs(dx);
+                  const pZ = hL - Math.abs(dz);
+                  if (pX < pZ * 1.1) {
+                    const dir = dx >= 0 ? 1 : -1;
+                    const pushedX = npc.x + dir * (hW + 0.05);
+                    if (pushedX >= cMinX && pushedX <= cMaxX) {
+                      entry.smoothX = pushedX;
+                    } else {
+                      entry.smoothZ = npc.z - hL - 0.08;
+                    }
+                  } else {
+                    entry.smoothZ = dz <= 0 ? npc.z - hL - 0.08 : npc.z + hL + 0.08;
+                  }
+                }
+              }
+            }
+          } else {
+            resolveRivalTrafficAvoidance(entry, r.x, state.npcs, clampedDt, mapId, state.oncomingTraffic, {
+              roadSplitsEnabled: state.roadSplitsEnabled,
+              constructionZonesEnabled: state.constructionZonesEnabled,
+            });
+            if (Math.abs(entry.avoidOffsetX) < 0.25) {
+              entry.smoothYaw += (r.yaw - entry.smoothYaw) * (1 - Math.exp(-8.5 * clampedDt));
+            }
           }
         }
       }
 
       const relZ = -(entry.smoothZ - playerZ);
-      const visibleRemote = relZ > -260 && relZ < 95;
+      const maxRemoteBehind = isCockpit || isLookingAround ? 260 : 95;
+      const visibleRemote = relZ > -410 && relZ < maxRemoteBehind;
       entry.rig.group.visible = visibleRemote;
       if (!visibleRemote) continue;
 
@@ -2641,6 +2702,7 @@ export class ShutoScene {
     if (state.phase === 'title') {
       this.cockpitRig.group.visible = false;
       this.mirrorsPrimed = false;
+      this.smoothLookAngle = 0;
       const sway = Math.sin(state.elapsedSec * 0.42) * 1.45;
       const targetCamX = state.player.x * 0.72 + sway;
       this.camX += (targetCamX - this.camX) * damp;
@@ -2660,7 +2722,7 @@ export class ShutoScene {
         -cosRoad * 28
       );
     } else if (usingBuiltInCockpit) {
-      // FIRST-PERSON COCKPIT FOR REAL GLB INTERIOR (FERRARI F40): rock-steady cabin alignment along road tangent!
+      // FIRST-PERSON COCKPIT FOR REAL GLB INTERIOR (FERRARI F40): rock-steady cabin alignment + 360° Q/E look!
       this.cockpitRig.group.visible = false;
       this.mirrorsPrimed = false;
 
@@ -2672,9 +2734,6 @@ export class ShutoScene {
       );
       this.camFov += (targetFov - this.camFov) * (1 - Math.exp(-6.8 * clampedDt));
       this.camRoll += (-state.player.vx * 0.0028 - this.camRoll) * damp;
-
-      const targetLookAngle = state.lookDir * -0.42;
-      this.smoothLookAngle += (targetLookAngle - this.smoothLookAngle) * (1 - Math.exp(-12 * clampedDt));
 
       const eye = this.playerRig.cockpitEyeOffset;
       const eyeX = eye ? eye.x : -0.32;
@@ -2715,10 +2774,6 @@ export class ShutoScene {
       );
       this.camFov += (targetFov - this.camFov) * (1 - Math.exp(-6.8 * clampedDt));
       this.camRoll += (-state.player.vx * 0.0028 - this.camRoll) * damp;
-
-      // Smooth Quick-Look Left/Right (Q/E) in cockpit mode!
-      const targetLookAngle = state.lookDir * -0.42;
-      this.smoothLookAngle += (targetLookAngle - this.smoothLookAngle) * (1 - Math.exp(-12 * clampedDt));
 
       const frameSlot = this.mirrorFrameCounter++;
       const needsPrime = !this.mirrorsPrimed;
@@ -2878,7 +2933,7 @@ export class ShutoScene {
       );
       this.camera.rotation.z += this.camRoll;
     } else {
-      // 3RD-PERSON SIGNATURE NO HESI CHASE CAM (supports both player and Spectator target!)
+      // 3RD-PERSON SIGNATURE NO HESI CHASE CAM (supports Q/E 360° orbit + Spectator target!)
       this.cockpitRig.group.visible = false;
       this.mirrorsPrimed = false;
       const targetCamX = focusX;
@@ -2897,20 +2952,27 @@ export class ShutoScene {
       this.camRoll += (targetRoll - this.camRoll) * damp;
       this.camFov += (targetFov - this.camFov) * (1 - Math.exp(-6.8 * clampedDt));
 
+      const totalOrbitYaw = roadTangentYaw + this.smoothLookAngle;
+      const sinOrb = Math.sin(totalOrbitYaw);
+      const cosOrb = Math.cos(totalOrbitYaw);
+      const lookElevCos = Math.cos(this.smoothLookAngle);
+      const forwardBlend = Math.max(0, lookElevCos);
+
       const chaseDist = (spec ? 6.5 : 5.95) + speedRatio * 0.55 + (!spec && state.player.isBoosting ? 0.32 : 0);
       this.camera.position.set(
-        this.camX + sinRoad * chaseDist + shakeX,
+        this.camX + sinOrb * chaseDist + shakeX,
         this.camY + shakeY,
-        cosRoad * chaseDist
+        cosOrb * chaseDist
       );
       const lookDist = 30;
-      const steerLookX = spec ? -Math.sin(focusYaw) * 2.2 : -Math.sin(state.player.headingAngle) * 3.2;
+      const steerLookX =
+        (spec ? -Math.sin(focusYaw) * 2.2 : -Math.sin(state.player.headingAngle) * 3.2) * forwardBlend;
       this.camera.lookAt(
-        this.camX - sinRoad * lookDist + steerLookX,
-        1.26 + this.smoothLookElev * 0.55 + shakeY * 0.30,
-        -cosRoad * lookDist
+        this.camX - sinOrb * lookDist + steerLookX,
+        1.26 + this.smoothLookElev * 0.55 * lookElevCos + shakeY * 0.30,
+        -cosOrb * lookDist
       );
-      this.camera.rotation.z += this.camRoll;
+      this.camera.rotation.z += this.camRoll * lookElevCos;
     }
 
     if (Math.abs(this.camera.fov - this.camFov) > 0.05) {
@@ -2918,7 +2980,13 @@ export class ShutoScene {
       this.camera.updateProjectionMatrix();
     }
 
-    this.skyMesh.position.set(this.camX, 140, -840);
+    const skyYaw = state.phase === 'title' ? roadTangentYaw : roadTangentYaw + this.smoothLookAngle;
+    this.skyMesh.position.set(
+      this.camX - Math.sin(skyYaw) * 920,
+      140,
+      -Math.cos(skyYaw) * 920
+    );
+    this.skyMesh.rotation.y = skyYaw;
 
     // Main scene render
     this.renderer.render(this.scene, this.camera);
@@ -3241,6 +3309,130 @@ export class ShutoScene {
       ctx.restore();
     }
 
+    // 2A. Crisp Horizon Vehicle Light Beacons (makes far-away traffic 90m-450m ahead readable despite pixel art!)
+    if (state.phase !== 'title') {
+      const focusZ = state.spectateTarget ? state.spectateTarget.z : state.player.z;
+      const horizonMaxDist =
+        state.graphics?.viewDistance === 'ultra' ? 465 : state.graphics?.viewDistance === 'standard' ? 265 : 395;
+      const policeStrobeTick = Math.floor(state.elapsedSec * 7.5) % 2 === 0;
+      const hazardTick = Math.floor(state.elapsedSec * 5.2) % 2 === 0;
+
+      const drawLightPip = (
+        worldX: number,
+        worldY: number,
+        worldZ: number,
+        fillHex: string,
+        glowHex: string,
+        sizePx: number
+      ) => {
+        _projVec.set(worldX, worldY, worldZ);
+        _projVec.project(this.camera);
+        if (_projVec.z < -1 || _projVec.z > 1) return;
+        const sx = Math.round((_projVec.x * 0.5 + 0.5) * W);
+        const sy = Math.round((-_projVec.y * 0.5 + 0.5) * H);
+        if (sx < 8 || sx > W - 8 || sy < 8 || sy > H - 8) return;
+        if (isCockpit && (sy < H * 0.04 || sy > H * 0.62 || sx < W * 0.06 || sx > W * 0.94)) return;
+
+        ctx.fillStyle = glowHex;
+        ctx.fillRect(sx - sizePx, sy - sizePx, sizePx * 2, sizePx * 2);
+        ctx.fillStyle = fillHex;
+        const half = Math.max(1, Math.floor(sizePx * 0.6));
+        ctx.fillRect(sx - half, sy - half, Math.max(2, half * 2), Math.max(2, half * 2));
+      };
+
+      for (let i = 0; i < state.npcs.length; i++) {
+        const npc = state.npcs[i];
+        const relZ = -(npc.z - focusZ);
+        const absRelZ = Math.abs(relZ);
+        if (absRelZ < 90 || absRelZ > horizonMaxDist) continue;
+
+        const dim = NPC_DIMENSIONS[npc.type];
+        const curveX = roadCurveOffset(npc.z, mapId) - baseCurve;
+        const relY = roadElevationAtZ(npc.z, mapId) - baseElev;
+        const dist = absRelZ;
+        const pip = Math.max(2, Math.min(4, Math.round(620 / dist)));
+        const lightSpanX = Math.max(0.55, dim.width * 0.36);
+        const lightZ = relZ + (npc.isOncoming ? -dim.length * 0.45 : dim.length * 0.45);
+        const lightY = relY + Math.min(0.95, dim.height * 0.34);
+
+        const isHeavy =
+          npc.type === 'bus' ||
+          npc.type === 'semi_truck' ||
+          npc.type === 'box_truck' ||
+          npc.type === 'flatbed_truck';
+        const isPoliceNpc = npc.spec.livery === 'police';
+        const isHazard = Boolean(npc.isRoadblock || (npc.crashHazardTimer ?? 0) > 0);
+
+        if (npc.isOncoming) {
+          drawLightPip(curveX + npc.x - lightSpanX, lightY, lightZ, '#f0f9ff', 'rgba(125,211,252,0.45)', pip);
+          drawLightPip(curveX + npc.x + lightSpanX, lightY, lightZ, '#f0f9ff', 'rgba(125,211,252,0.45)', pip);
+        } else {
+          const tailCore = npc.isBraking ? '#ff7b8a' : '#ff2438';
+          const tailGlow = npc.isBraking ? 'rgba(255,40,60,0.58)' : 'rgba(220,30,45,0.34)';
+          const tailSize = npc.isBraking ? pip + 1 : pip;
+          drawLightPip(curveX + npc.x - lightSpanX, lightY, lightZ, tailCore, tailGlow, tailSize);
+          drawLightPip(curveX + npc.x + lightSpanX, lightY, lightZ, tailCore, tailGlow, tailSize);
+        }
+
+        if (isHeavy) {
+          const roofY = relY + dim.height - 0.1;
+          drawLightPip(curveX + npc.x - lightSpanX * 0.72, roofY, relZ, '#fcd34d', 'rgba(245,158,11,0.35)', 2);
+          drawLightPip(curveX + npc.x, roofY, relZ, '#fcd34d', 'rgba(245,158,11,0.35)', 2);
+          drawLightPip(curveX + npc.x + lightSpanX * 0.72, roofY, relZ, '#fcd34d', 'rgba(245,158,11,0.35)', 2);
+        }
+
+        if (isHazard && hazardTick) {
+          drawLightPip(curveX + npc.x, relY + dim.height * 0.65, relZ, '#fde047', 'rgba(245,158,11,0.5)', pip + 1);
+        }
+
+        if (isPoliceNpc) {
+          const strobeY = relY + dim.height + 0.08;
+          drawLightPip(
+            curveX + npc.x - 0.35,
+            strobeY,
+            relZ,
+            policeStrobeTick ? '#ff3b4e' : '#1e3a8a',
+            policeStrobeTick ? 'rgba(255,30,50,0.65)' : 'rgba(30,58,138,0.2)',
+            pip + 1
+          );
+          drawLightPip(
+            curveX + npc.x + 0.35,
+            strobeY,
+            relZ,
+            !policeStrobeTick ? '#38bdf8' : '#7f1d1d',
+            !policeStrobeTick ? 'rgba(56,189,248,0.65)' : 'rgba(127,29,29,0.2)',
+            pip + 1
+          );
+        }
+      }
+
+      for (let i = 0; i < state.remoteRacers.length; i++) {
+        const r = state.remoteRacers[i];
+        if (r.id === state.selfId || r.inLobby) continue;
+        const smoothed = this.remoteRigs.get(r.id);
+        const rx = smoothed ? smoothed.smoothX : r.x;
+        const rz = smoothed ? smoothed.smoothZ : r.z;
+        const relZ = -(rz - focusZ);
+        const absRelZ = Math.abs(relZ);
+        if (absRelZ < 90 || absRelZ > horizonMaxDist) continue;
+        const curveX = roadCurveOffset(rz, mapId) - baseCurve;
+        const relY = roadElevationAtZ(rz, mapId) - baseElev;
+        const pip = Math.max(2, Math.min(4, Math.round(620 / absRelZ)));
+        drawLightPip(curveX + rx - 0.68, relY + 0.72, relZ + 2.0, '#fb7185', 'rgba(251,113,133,0.45)', pip);
+        drawLightPip(curveX + rx + 0.68, relY + 0.72, relZ + 2.0, '#fb7185', 'rgba(251,113,133,0.45)', pip);
+        if (r.role === 'cop' && r.sirenOn) {
+          drawLightPip(
+            curveX + rx - 0.3,
+            relY + 1.55,
+            relZ,
+            policeStrobeTick ? '#ff3b4e' : '#38bdf8',
+            policeStrobeTick ? 'rgba(255,30,50,0.6)' : 'rgba(56,189,248,0.6)',
+            pip + 1
+          );
+        }
+      }
+    }
+
     // 2. World-projected floating pixel player name tags (smoothed & screen-space de-overlapped!)
     if (state.phase !== 'title') {
       ctx.font = 'bold 13px "Silkscreen", monospace';
@@ -3269,7 +3461,7 @@ export class ShutoScene {
         const rz = smoothed ? smoothed.smoothZ : r.z;
 
         const relZ = -(rz - state.player.z);
-        if (relZ > -2.5 || relZ < -260) continue;
+        if (Math.abs(relZ) < 2.5 || Math.abs(relZ) > 260) continue;
 
         const curveX = roadCurveOffset(rz, mapId) - baseCurve;
         const relY = roadElevationAtZ(rz, mapId) - baseElev;
@@ -3362,41 +3554,28 @@ export class ShutoScene {
         ctx.stroke();
       }
 
-      // 3. World-projected floating pixel score popups
-      const recentPopups = state.popups.slice(-3);
-      for (let i = 0; i < recentPopups.length; i++) {
+      // 3. Non-blocking compact score/event ticker tucked under top-right score HUD (never covers road center!)
+      const recentPopups = state.popups.slice(-2);
+      let tickerRow = 0;
+      for (let i = recentPopups.length - 1; i >= 0; i--) {
         const pop = recentPopups[i];
         const age = state.elapsedSec - pop.createdAt;
-        if (age < 0 || age > 1.35) continue;
+        if (age < 0 || age > 1.15) continue;
 
-        const relZ = -(pop.worldZ - state.player.z);
-        const curveX = roadCurveOffset(pop.worldZ, mapId) - baseCurve;
-        const relY = roadElevationAtZ(pop.worldZ, mapId) - baseElev;
-        _projVec.set(curveX + pop.worldX, relY + 2.2 + age * 2.1, Math.min(-4, relZ));
-        _projVec.project(this.camera);
-        if (_projVec.z < -1 || _projVec.z > 1) continue;
-
-        const staggerY = (recentPopups.length - 1 - i) * 34;
-        const sx = Math.round((_projVec.x * 0.5 + 0.5) * W);
-        const sy = Math.round((-_projVec.y * 0.5 + 0.5) * H - age * 24 - staggerY);
-        const alpha = age < 0.15 ? age / 0.15 : Math.max(0, 1 - (age - 0.75) / 0.6);
+        const sx = W - 16;
+        const sy = Math.min(H - 120, 126 + tickerRow * 20);
+        tickerRow++;
+        const alpha = age < 0.12 ? age / 0.12 : Math.max(0, 1 - (age - 0.65) / 0.5);
 
         ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.font = 'bold 17px "Silkscreen", monospace';
-        ctx.textAlign = 'center';
-        ctx.lineWidth = 4;
-        ctx.strokeStyle = '#05070d';
+        ctx.globalAlpha = alpha * 0.92;
+        ctx.font = 'bold 11px "Silkscreen", monospace';
+        ctx.textAlign = 'right';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(5, 7, 13, 0.95)';
         ctx.strokeText(pop.label, sx, sy);
         ctx.fillStyle = pop.accentColor;
         ctx.fillText(pop.label, sx, sy);
-
-        if (pop.sublabel) {
-          ctx.font = 'bold 12px "Silkscreen", monospace';
-          ctx.strokeText(pop.sublabel, sx, sy + 18);
-          ctx.fillStyle = '#ffffff';
-          ctx.fillText(pop.sublabel, sx, sy + 18);
-        }
         ctx.restore();
       }
     }
