@@ -811,7 +811,12 @@ export default function App() {
           settingsRef.current.density,
           Math.random,
           settingsRef.current.mapId,
-          settingsRef.current.trafficSpeed
+          settingsRef.current.trafficSpeed,
+          {
+            roadSplitsEnabled: settingsRef.current.roadSplitsEnabled,
+            constructionZonesEnabled: settingsRef.current.constructionZonesEnabled,
+          },
+          settingsRef.current.oncomingTraffic
         );
       }
       popupsRef.current = [];
@@ -1436,7 +1441,19 @@ export default function App() {
     const overlayEl = overlayCanvasRef.current;
     if (!mountEl || !overlayEl) return;
 
-    seedInitialTraffic(trafficStateRef.current, 0, settingsRef.current.density, Math.random);
+    seedInitialTraffic(
+      trafficStateRef.current,
+      0,
+      settingsRef.current.density,
+      Math.random,
+      settingsRef.current.mapId,
+      settingsRef.current.trafficSpeed,
+      {
+        roadSplitsEnabled: settingsRef.current.roadSplitsEnabled,
+        constructionZonesEnabled: settingsRef.current.constructionZonesEnabled,
+      },
+      settingsRef.current.oncomingTraffic
+    );
 
     const sound = new SoundEngine();
     sound.setCarModel(customizationRef.current.model);
@@ -2156,7 +2173,21 @@ export default function App() {
           } else if (physRes.antiLagPop) {
             sound.playAntiLagPop();
           }
-          if (physRes.hitGuardrail) {
+          if (physRes.hitPillar) {
+            sound.playCollision();
+            hitstopRef.current = 0.045;
+            traumaRef.current = Math.min(1, traumaRef.current + 0.68);
+            scoring.combo = 1.0;
+            scoring.comboTimer = 0;
+            scoring.activeBannerTitle =
+              physRes.hitPillarKind === 'light_pole'
+                ? 'LIGHT POLE IMPACT!'
+                : physRes.hitPillarKind === 'gantry_pillar'
+                  ? 'GANTRY PILLAR CRASH!'
+                  : 'BRIDGE PILLAR CRASH!';
+            scoring.activeBannerSub = 'COMBO RESET';
+            scoring.bannerTimer = 1.6;
+          } else if (physRes.hitGuardrail) {
             traumaRef.current = Math.min(1, traumaRef.current + 0.32);
           }
           if (player.isBoosting) {

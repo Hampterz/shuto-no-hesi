@@ -107,7 +107,6 @@ export const GameHud: React.FC<GameHudProps> = ({
   const isTimedMode = modeMeta.durationSec > 0;
   const isMpMatch = Boolean(hud.isMultiplayerMatch);
 
-  const comboBars = Math.min(10, Math.max(1, Math.round(hud.combo)));
   const comboColor =
     hud.combo >= 7
       ? '#f43f5e'
@@ -116,6 +115,14 @@ export const GameHud: React.FC<GameHudProps> = ({
         : hud.combo >= 2
           ? '#fde047'
           : '#38bdf8';
+  const showTelemetryStrip =
+    (hud.launchCountdownSec ?? 0) <= 0 &&
+    (isTimedMode ||
+      (!isCruiseMode &&
+        (hud.combo > 1.0 ||
+          hud.speedCombo > 1.05 ||
+          hud.proximityMult > 1.0 ||
+          hud.flowTier > 0)));
 
   const empCd = Math.ceil(hud.empCooldown ?? 0);
   const pitCd = Math.ceil(hud.pitRamCooldown ?? 0);
@@ -477,25 +484,6 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {/* Timed Countdown Clock + Active Road Feature */}
-          <div className="flex items-center gap-2">
-            {isTimedMode && (
-              <div
-                className={`pixel-panel px-3 py-1 font-pixel text-[11px] tabular-nums ${
-                  hud.remainingSec <= 20 ? 'text-rose-400 border-rose-500' : 'text-[#fde047]'
-                }`}
-                data-testid="mode-timer"
-              >
-                {formatClock(hud.remainingSec)}
-              </div>
-            )}
-            {hud.roadFeatureLabel && (
-              <div className="pixel-panel px-2.5 py-1 font-pixel text-[7.5px] text-cyan-200 tracking-wider">
-                {hud.roadFeatureLabel}
-              </div>
-            )}
-          </div>
-
           {/* Starting-Line 3-2-1-GO Countdown Overlay */}
           {(hud.launchCountdownSec ?? 0) > 0 && (
             <div
@@ -540,93 +528,112 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {/* Anti-Cheese Shoulder Warning */}
-          {hud.shoulderPenaltyActive && (
-            <div className="pixel-panel px-3 py-1 border-rose-500 bg-rose-950/90 font-pixel text-[7.5px] text-rose-200 flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-300" />
-              SHOULDER CHEESE DETECTED — PROXIMITY DISABLED!
-            </div>
-          )}
+          {/* Single Unified Top-Center Telemetry Strip (zero stacked/floating boxes!) */}
+          {showTelemetryStrip && (
+            <div
+              className="relative overflow-hidden bg-[#060a14]/75 border-b border-white/15 px-3.5 py-1.5 flex items-center gap-3 whitespace-nowrap"
+              data-testid="hud-top-center-strip"
+            >
+              {isTimedMode && (
+                <span
+                  className={`font-pixel text-[10px] tabular-nums ${
+                    hud.remainingSec <= 20 ? 'text-rose-400' : 'text-[#fde047]'
+                  }`}
+                  data-testid="mode-timer"
+                >
+                  {formatClock(hud.remainingSec)}
+                </span>
+              )}
 
-          {/* Dual-Color No Hesi Combo Meters */}
-          {!isCruiseMode &&
-            (hud.combo > 1.0 || hud.speedCombo > 1.05 || hud.proximityMult > 1.0) && (
-              <div className="flex items-center gap-2">
-                {hud.combo > 1.0 && (
-                  <div className="flex flex-col items-center bg-[#090d19]/88 border-2 border-[#2b3c5e] px-3 py-1">
-                    <div className="flex items-end gap-0.5 mb-0.5 h-3">
-                      {Array.from({ length: 10 }).map((_, idx) => (
-                        <span
-                          key={idx}
-                          className="w-1.5 transition-all duration-75"
-                          style={{
-                            height: `${35 + idx * 7}%`,
-                            backgroundColor: idx < comboBars ? comboColor : '#1f2937',
-                          }}
-                        />
-                      ))}
-                    </div>
-                    <div
-                      className="font-pixel text-[12px] tracking-wider"
-                      style={{ color: comboColor }}
-                    >
-                      COMBO x{hud.combo.toFixed(1)}
-                    </div>
-                    <div className="w-28 h-1 bg-[#111827] mt-0.5">
-                      <div
-                        className="h-full transition-all duration-75"
-                        style={{
-                          width: `${Math.round(hud.comboTimer * 100)}%`,
-                          backgroundColor: comboColor,
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
+              {!isCruiseMode && hud.combo > 1.0 && (
+                <span
+                  className="font-pixel text-[11px] tracking-wider tabular-nums"
+                  style={{ color: comboColor }}
+                >
+                  COMBO x{hud.combo.toFixed(1)}
+                </span>
+              )}
 
-                {hud.speedCombo > 1.05 && (
-                  <div className="bg-[#1b0e2e]/90 border-2 border-purple-400 px-2.5 py-1 text-center">
-                    <div className="font-pixel text-[6.5px] text-purple-300">SPEED CHAIN</div>
-                    <div className="font-pixel text-[11px] text-[#e879f9]">
-                      x{hud.speedCombo.toFixed(1)}
-                    </div>
-                  </div>
-                )}
+              {!isCruiseMode && hud.speedCombo > 1.05 && (
+                <>
+                  {(isTimedMode || hud.combo > 1.0) && (
+                    <span className="text-slate-500 font-pixel text-[8px]" aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  <span className="font-pixel text-[8px] text-[#e879f9] tabular-nums">
+                    SPEED x{hud.speedCombo.toFixed(1)}
+                  </span>
+                </>
+              )}
 
-                {hud.proximityMult > 1.0 && (
-                  <div className="bg-[#0b2236]/90 border-2 border-[#38bdf8] px-2.5 py-1 text-center">
-                    <div className="font-pixel text-[6.5px] text-cyan-300">
-                      PROX ({hud.proximityCount})
-                    </div>
-                    <div className="font-pixel text-[11px] text-white">
-                      x{hud.proximityMult.toFixed(1)}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+              {!isCruiseMode && hud.proximityMult > 1.0 && (
+                <>
+                  {(isTimedMode || hud.combo > 1.0 || hud.speedCombo > 1.05) && (
+                    <span className="text-slate-500 font-pixel text-[8px]" aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  <span className="font-pixel text-[8px] text-cyan-300 tabular-nums">
+                    PROX x{hud.proximityMult.toFixed(1)}
+                  </span>
+                </>
+              )}
 
-          {/* Flow State Streak Badge */}
-          {!isCruiseMode && hud.flowTier > 0 && (
-            <div className="pixel-panel px-2.5 py-1 border-amber-400/80 bg-[#1a1306]/90 font-pixel text-[7.5px] text-[#fde047] flex items-center gap-1.5">
-              <Flame className="w-3.5 h-3.5 text-orange-400" />
-              {FLOW_TIER_LABELS[hud.flowTier]} · {Math.floor(hud.cleanStreakSec)}S CLEAN
-            </div>
-          )}
+              {!isCruiseMode && hud.flowTier > 0 && (
+                <>
+                  {(isTimedMode ||
+                    hud.combo > 1.0 ||
+                    hud.speedCombo > 1.05 ||
+                    hud.proximityMult > 1.0) && (
+                    <span className="text-slate-500 font-pixel text-[8px]" aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  <span className="font-pixel text-[7.5px] text-amber-300 tabular-nums">
+                    {FLOW_TIER_LABELS[hud.flowTier]} {Math.floor(hud.cleanStreakSec)}S
+                  </span>
+                </>
+              )}
 
-          {/* Compact Non-Blocking Event Notification */}
-          {hud.bannerVisible && hud.bannerTitle && (
-            <div className="pixel-panel px-2.5 py-1 bg-[#090e1c]/88 border-[#38bdf8]/75 text-center max-w-[330px]">
-              <div className="font-pixel text-[7.5px] text-[#fde047] tracking-wider truncate">
-                {hud.bannerTitle}
-              </div>
-              {hud.bannerSub && (
-                <div className="font-retro text-[11px] text-cyan-200 leading-none mt-0.5 truncate">
-                  {hud.bannerSub}
+              {!isCruiseMode && hud.combo > 1.0 && (
+                <div className="absolute left-0 right-0 bottom-0 h-[2px] bg-white/10">
+                  <div
+                    className="h-full transition-all duration-75"
+                    style={{
+                      width: `${Math.round(hud.comboTimer * 100)}%`,
+                      backgroundColor: comboColor,
+                    }}
+                  />
                 </div>
               )}
             </div>
           )}
+
+          {/* Single Unboxed Callout Line (no floating border card over sky/road!) */}
+          {(hud.launchCountdownSec ?? 0) <= 0 &&
+            (hud.shoulderPenaltyActive ? (
+              <div className="font-pixel text-[7.5px] text-rose-300 flex items-center gap-1.5 [text-shadow:0_2px_0_#05070d,0_0_8px_rgba(5,7,13,0.95)]">
+                <AlertTriangle className="w-3 h-3 text-amber-300 shrink-0" />
+                <span>SHOULDER CHEESE — PROXIMITY DISABLED</span>
+              </div>
+            ) : hud.bannerVisible && hud.bannerTitle ? (
+              <div className="flex items-center gap-2 max-w-[440px] [text-shadow:0_2px_0_#05070d,0_0_8px_rgba(5,7,13,0.95)]">
+                <span className="font-pixel text-[8px] text-[#fde047] tracking-wider truncate">
+                  {hud.bannerTitle}
+                </span>
+                {hud.bannerSub && (
+                  <>
+                    <span className="font-pixel text-[7px] text-slate-400" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="font-pixel text-[7px] text-cyan-200 tracking-wide truncate">
+                      {hud.bannerSub}
+                    </span>
+                  </>
+                )}
+              </div>
+            ) : null)}
         </div>
 
         {/* TOP-RIGHT: Quick Action Bar (In Multiplayer, ONLY the Pause button!) + Score + Zone */}
@@ -710,23 +717,25 @@ export const GameHud: React.FC<GameHudProps> = ({
             </button>
           </div>
 
-          {!isCruiseMode && (
-            <div className="flex items-center gap-2.5 bg-[#080d18]/85 border border-[#24324d] px-2.5 py-1">
-              <span className="font-pixel text-[8px] text-white tabular-nums">
-                SCORE {hud.score.toLocaleString()}
-              </span>
-              <span className="font-pixel text-[7px] text-[#fde047] tabular-nums hidden sm:inline">
-                BEST {hud.bestScore.toLocaleString()}
-              </span>
-            </div>
-          )}
+          <div className="flex flex-col items-end gap-0.5 [text-shadow:0_2px_0_#05070d,0_0_6px_rgba(5,7,13,0.9)]">
+            {!isCruiseMode && (
+              <div className="flex items-center gap-2.5">
+                <span className="font-pixel text-[9px] text-white tabular-nums">
+                  {hud.score.toLocaleString()}
+                </span>
+                <span className="font-pixel text-[7px] text-[#fde047] tabular-nums hidden sm:inline">
+                  BEST {hud.bestScore.toLocaleString()}
+                </span>
+              </div>
+            )}
 
-          <div className="font-pixel text-[6.5px] text-slate-300 bg-[#080d18]/75 px-2 py-0.5 flex items-center gap-1.5">
-            <span className={hud.roadIsNarrowing ? 'text-amber-300' : 'text-cyan-300'}>
-              {hud.roadZoneLabel}
-            </span>
-            <span className="text-slate-500">·</span>
-            <span>{hud.roadLaneCount}L</span>
+            <div className="font-pixel text-[6.5px] text-slate-300 flex items-center gap-1.5">
+              <span className={hud.roadIsNarrowing ? 'text-amber-300' : 'text-cyan-300'}>
+                {hud.roadFeatureLabel || hud.roadZoneLabel}
+              </span>
+              <span className="text-slate-500">·</span>
+              <span>{hud.roadLaneCount}L</span>
+            </div>
           </div>
         </div>
       </div>

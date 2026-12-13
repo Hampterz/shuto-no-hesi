@@ -1,7 +1,11 @@
 import {
+  ONCOMING_MEDIAN_OUTER_X,
+  ONCOMING_OUTER_WALL_X,
   RoadHazardOptions,
+  SolidPillarKind,
   clampCarOutsideRoadHazards,
   getRoadBoundsAtZ,
+  resolveSolidPillarCollision,
 } from './roadLayout';
 import { computeCarPerformance } from './tuning';
 import {
@@ -185,6 +189,8 @@ export function computeGearAndRpm(
 export interface PhysicsStepResult {
   shiftedUp: boolean;
   hitGuardrail: boolean;
+  hitPillar?: boolean;
+  hitPillarKind?: SolidPillarKind | null;
   laneChanged: boolean;
   laneChangeDir: number;
   flowTierUp: FlowTier | 0;
@@ -229,6 +235,8 @@ export function stepPlayerPhysics(
 
   const perf = computeCarPerformance(carModel, options?.tuning, drivetrain, forceStock);
 
+  const prevX = state.x;
+  const prevZ = state.z;
   const prevGear = state.gear;
   const prevLane = state.currentLane;
   const prevFlowTier = state.flowTier;
@@ -290,10 +298,18 @@ export function stepPlayerPhysics(
     state.exhaustPopTimer = 0.28;
   }
 
-  // Nitro boost state (disabled while braking, pulling handbrake, EMP-disabled, or Engine Overheated!)
+  // Nitro boost state (disabled while braking, pulling handbrake, EMP-disabled, Engine Overheated, or on rough median!)
   const handbrake = Boolean(input.handbrake);
   const wasBoosting = state.isBoosting;
-  const nosLocked = Boolean(state.nosOverheated) || (state.empDisabledTimer ?? 0) > 0;
+  const preRoadBounds = getRoadBoundsAtZ(state.z, mapId, {
+    roadSplitsEnabled: options?.roadSplitsEnabled,
+    constructionZonesEnabled: options?.constructionZonesEnabled,
+  });
+  const startingOnMedian =
+    oncomingEnabled &&
+    state.x < preRoadBounds.leftEdgeX + 0.22 &&
+    state.x > ONCOMING_MEDIAN_OUTER_X - 0.16;
+  const nosLocked = Boolean(state.nosOverheated) || (state.empDisabledTimer ?? 0) > 0 || startingOnMedian;
   const wantsBoost = input.boost && !input.brake && !handbrake && !nosLocked;
   if (wantsBoost && (state.isBoosting ? state.nos > 0.5 : state.nos >= PHYSICS_CONSTANTS.MIN_NOS_TO_ACTIVATE)) {
     state.isBoosting = true;
@@ -520,26 +536,32 @@ export function stepPlayerPhysics(
     constructionZonesEnabled: options?.constructionZonesEnabled,
   };
   const roadBounds = getRoadBoundsAtZ(state.z, mapId, hazardOpts);
-  const medianOuterX = roadBounds.leftEdgeX - 1.8; // Center divider strip spans [leftEdgeX - 1.8, leftEdgeX]
-  const oncomingOuterWallX = roadBounds.leftEdgeX - 9.0; // 2 oncoming lanes (-10.8..-18.0 when leftEdgeX = -9.0)
+  const medianOuterX = ONCOMING_MEDIAN_OUTER_X; // Center divider strip spans [-10.8, leftEdgeX]
+  const oncomingOuterWallX = ONCOMING_OUTER_WALL_X; // Outer oncoming wall stays aligned at -18.0
   const minPlayerX = oncomingEnabled
     ? oncomingOuterWallX + PLAYER_DIMENSIONS.width * 0.5 + 0.06
     : roadBounds.leftEdgeX + PLAYER_DIMENSIONS.width * 0.5 + 0.04;
   const maxPlayerX = roadBounds.rightEdgeX - PLAYER_DIMENSIONS.width * 0.5 - 0.04;
 
-  // Center separator bollards/rumble strip between normal & oncoming highways:
-  // slows you down & kicks sparks when pushing across, but lets brave drivers jump into oncoming traffic!
+  // Rough concrete/bollard center splitter ground between normal & oncoming highways:
+  // kills NOS traction, heavily bogs speed down (~55 MPH max if camping), and shakes chassis so
+  // players can cross decisively into oncoming lanes but NEVER boost down the empty median!
   const onMedianNow =
     oncomingEnabled &&
-    state.x < roadBounds.leftEdgeX + 0.25 &&
-    state.x > medianOuterX - 0.18;
+    state.x < roadBounds.leftEdgeX + 0.22 &&
+    state.x > medianOuterX - 0.16;
   state.isOnMedian = onMedianNow;
-  state.isOncomingLane = oncomingEnabled && state.x <= medianOuterX - 0.18;
+  state.isOncomingLane = oncomingEnabled && state.x <= medianOuterX - 0.16;
 
   if (onMedianNow) {
-    // Separator posts scrub speed & rumble chassis while crossing
-    state.speedKmh = Math.max(76, state.speedKmh - 42 * clampedDt);
-    state.scrapeSparks = Math.max(state.scrapeSparks, 0.55);
+    state.isBoosting = false;
+    state.speedKmh = Math.max(48, state.speedKmh - 148 * clampedDt);
+    if (state.speedKmh > 96) {
+      state.speedKmh += (86 - state.speedKmh) * (1 - Math.exp(-3.4 * clampedDt));
+    }
+    state.cleanStreakSec = Math.max(0, state.cleanStreakSec - 7.5 * clampedDt);
+    state.tireSlip = Math.max(state.tireSlip, 0.48);
+    state.scrapeSparks = Math.max(state.scrapeSparks, 0.72);
   }
 
   const rightClearance = maxPlayerX - state.x;
@@ -621,7 +643,45 @@ export function stepPlayerPhysics(
   const forwardCos = Math.cos(Math.min(0.68, Math.abs(state.headingAngle)) * 0.55);
   const dz = state.speedKmh * HIGHWAY_CONFIG.KMH_TO_MPS * forwardCos * clampedDt;
   state.z += dz;
-  state.distanceKm += dz / 1000;
+
+  // Hard solid collisions against median street light poles, gantry columns, bridge towers, overpass piers & toll columns!
+  let hitPillar = false;
+  let hitPillarKind: SolidPillarKind | null = null;
+  if (oncomingEnabled && !state.passiveMode) {
+    const pillarRes = resolveSolidPillarCollision(
+      prevX,
+      prevZ,
+      state.x,
+      state.z,
+      state.vx,
+      PLAYER_DIMENSIONS.width * 0.5,
+      PLAYER_DIMENSIONS.length * 0.5,
+      mapId,
+      oncomingEnabled
+    );
+    if (pillarRes.hitPillar) {
+      state.x = Math.max(minPlayerX, Math.min(maxPlayerX, pillarRes.x));
+      state.z = pillarRes.z;
+      state.vx = pillarRes.vx;
+      state.headingAngle *= 0.2;
+      state.isBoosting = false;
+      if (pillarRes.headOn) {
+        state.speedKmh = Math.max(28, Math.min(state.speedKmh * 0.32, 62));
+        state.hitCooldown = Math.max(state.hitCooldown, 1.05);
+        state.cleanStreakSec = 0;
+      } else {
+        state.speedKmh = Math.max(42, state.speedKmh - 34);
+        state.hitCooldown = Math.max(state.hitCooldown, 0.55);
+        state.cleanStreakSec = Math.max(0, state.cleanStreakSec - 6);
+      }
+      state.scrapeSparks = 1;
+      hitGuardrail = true;
+      hitPillar = true;
+      hitPillarKind = pillarRes.pillarKind;
+    }
+  }
+
+  state.distanceKm += Math.max(0, state.z - prevZ) / 1000;
   if (state.speedKmh > state.topSpeedKmh) {
     state.topSpeedKmh = state.speedKmh;
   }
@@ -660,6 +720,8 @@ export function stepPlayerPhysics(
   return {
     shiftedUp,
     hitGuardrail,
+    hitPillar,
+    hitPillarKind,
     laneChanged,
     laneChangeDir,
     flowTierUp,
@@ -839,7 +901,7 @@ export function resolveSolidCollisions(
 
   const roadBounds = getRoadBoundsAtZ(player.z, mapId, hazardOpts);
   const minX = oncomingEnabled
-    ? roadBounds.leftEdgeX - 9.0 + PLAYER_DIMENSIONS.width * 0.5 + 0.06
+    ? ONCOMING_OUTER_WALL_X + PLAYER_DIMENSIONS.width * 0.5 + 0.06
     : roadBounds.leftEdgeX + PLAYER_DIMENSIONS.width * 0.5 + 0.04;
   const maxX = roadBounds.rightEdgeX - PLAYER_DIMENSIONS.width * 0.5 - 0.04;
 
@@ -1200,7 +1262,7 @@ export function resolveRivalRamming(
 
   const roadBounds = getRoadBoundsAtZ(player.z, mapId, hazardOpts);
   const minX = oncomingEnabled
-    ? roadBounds.leftEdgeX - 9.0 + PLAYER_DIMENSIONS.width * 0.5 + 0.06
+    ? ONCOMING_OUTER_WALL_X + PLAYER_DIMENSIONS.width * 0.5 + 0.06
     : roadBounds.leftEdgeX + PLAYER_DIMENSIONS.width * 0.5 + 0.04;
   const maxX = roadBounds.rightEdgeX - PLAYER_DIMENSIONS.width * 0.5 - 0.04;
   const halfW = PLAYER_DIMENSIONS.width + 0.08;
@@ -1317,7 +1379,7 @@ export function resolveBotVsNpcCollisions(
   const startBotZ = bot.z;
   const roadBounds = getRoadBoundsAtZ(bot.z, mapId, hazardOpts);
   const minX = oncomingEnabled
-    ? roadBounds.leftEdgeX - 9.0 + PLAYER_DIMENSIONS.width * 0.5 + 0.08
+    ? ONCOMING_OUTER_WALL_X + PLAYER_DIMENSIONS.width * 0.5 + 0.08
     : roadBounds.leftEdgeX + PLAYER_DIMENSIONS.width * 0.5 + 0.08;
   const maxX = roadBounds.rightEdgeX - PLAYER_DIMENSIONS.width * 0.5 - 0.08;
 
@@ -1458,7 +1520,7 @@ export function resolveRivalTrafficAvoidance(
   const clampedDt = Math.min(Math.max(dt, 0), 0.05);
   const road = getRoadBoundsAtZ(rival.smoothZ, mapId, hazardOpts);
   const minX = oncomingEnabled
-    ? road.leftEdgeX - 9.0 + PLAYER_DIMENSIONS.width * 0.5 + 0.12
+    ? ONCOMING_OUTER_WALL_X + PLAYER_DIMENSIONS.width * 0.5 + 0.12
     : road.leftEdgeX + PLAYER_DIMENSIONS.width * 0.5 + 0.12;
   const maxX = road.rightEdgeX - PLAYER_DIMENSIONS.width * 0.5 - 0.12;
 

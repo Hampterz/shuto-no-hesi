@@ -13,7 +13,15 @@ import {
   createSkyBackdropTexture,
   createWetHighwayRoadTexture,
 } from './pixelTextures';
-import { getRoadBoundsAtZ, getRoadHazardAtZ, RoadHazardOptions } from './roadLayout';
+import {
+  HIGHWAY_GANTRY_PHASE_Z,
+  HIGHWAY_GANTRY_SPACING,
+  HIGHWAY_SEGMENT_LENGTH,
+  ONCOMING_MEDIAN_CENTER_X,
+  RoadHazardOptions,
+  getRoadBoundsAtZ,
+  getRoadHazardAtZ,
+} from './roadLayout';
 import {
   CameraMode,
   DEFAULT_GRAPHICS_SETTINGS,
@@ -86,13 +94,23 @@ interface RoadSegment {
   rightHazardBeacon: THREE.Mesh;
   oncomingDeckGroup: THREE.Group;
   upperViaductGroup: THREE.Group;
+  lampPoleGroup: THREE.Group;
+  leftLampGroup: THREE.Group;
+  leftLampFooting: THREE.Mesh;
+  leftLampOncomingArm: THREE.Mesh;
+  leftLampOncomingBulb: THREE.Mesh;
   tunnelShell: THREE.Group;
   bridgeTowers: THREE.Group;
+  bridgeLeftPylon: THREE.Mesh;
+  bridgeLeftAccent: THREE.Mesh;
   crossingOverpass: THREE.Group;
+  overpassLeftPier: THREE.Mesh;
+  overpassMedianPier: THREE.Mesh;
   crossingCarLights: THREE.Group;
   underpassDeck: THREE.Group;
   underpassCarLights: THREE.Group;
   tollArch: THREE.Group;
+  tollLeftCol: THREE.Mesh;
   forkDividerGroup: THREE.Group;
   forkGorePlane: THREE.Mesh;
   forkBarrierGroup: THREE.Group;
@@ -115,6 +133,8 @@ interface RoadSegment {
 
 interface GantryProp {
   group: THREE.Group;
+  leftPillar: THREE.Mesh;
+  leftPlinth: THREE.Mesh;
   slotIndex: number;
 }
 
@@ -188,9 +208,9 @@ function makeCarBuildKey(
   return `${detailMode}|${model}|${role}|${variantHint ?? ''}|${c.paintHex}|${c.accentHex}|${c.livery}|${c.spoiler}|${c.wheels}|${c.underglowHex}|${c.flameColor}|${c.bodyKit}|${c.hoodStyle}|${c.roofStyle}|${c.exhaustStyle}|${c.headlightTint}|${c.stance}|${c.windowTint}`;
 }
 
-const SEGMENT_LENGTH = 22;
+const SEGMENT_LENGTH = HIGHWAY_SEGMENT_LENGTH;
 const SEGMENT_COUNT = 40;
-const GANTRY_SPACING = 118;
+const GANTRY_SPACING = HIGHWAY_GANTRY_SPACING;
 const GANTRY_COUNT = 6;
 const BUILDING_SPAN = 640;
 const BUILDING_COUNT = 36;
@@ -749,9 +769,13 @@ export class ShutoScene {
     const deckUnderGeo = new THREE.BoxGeometry(HIGHWAY_CONFIG.ROAD_WIDTH + 1.8, 1.4, SEGMENT_LENGTH);
     const viaductDeckGeo = new THREE.BoxGeometry(7.2, 1.3, SEGMENT_LENGTH);
     const viaductRailGeo = new THREE.BoxGeometry(0.35, 1.15, SEGMENT_LENGTH);
-    const poleGeo = new THREE.BoxGeometry(0.22, 8.2, 0.22);
+    const poleGeo = new THREE.BoxGeometry(0.24, 8.2, 0.24);
+    const poleFootingGeo = new THREE.BoxGeometry(0.84, 0.46, 0.84);
     const armGeo = new THREE.BoxGeometry(2.4, 0.18, 0.18);
     const bulbGeo = new THREE.BoxGeometry(0.75, 0.16, 0.32);
+    const medianPierGeo = new THREE.BoxGeometry(1.36, 9.4, 1.9);
+    const medianCurbGeo = new THREE.BoxGeometry(1.78, 0.16, SEGMENT_LENGTH);
+    const medianRumbleBlockGeo = new THREE.BoxGeometry(1.42, 0.08, 1.15);
 
     // Shared setpiece materials & geometries hoisted ONCE outside the 34-segment loop (eliminates ~1,100 duplicate GPU buffers!)
     const tunnelWallMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.78, metalness: 0.16 });
@@ -912,23 +936,46 @@ export class ShutoScene {
       const upperRail = new THREE.Mesh(viaductRailGeo, wallMat);
       upperRail.position.set(14.0, 8.3, 0);
       upperViaductGroup.add(upperRail);
-
-      if (i % 2 === 0) {
-        for (const side of [-1, 1] as const) {
-          const pole = new THREE.Mesh(poleGeo, poleMat);
-          pole.position.set(side * (HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 0.48), 4.1, 0);
-          upperViaductGroup.add(pole);
-
-          const arm = new THREE.Mesh(armGeo, poleMat);
-          arm.position.set(side * (HIGHWAY_CONFIG.ROAD_HALF_WIDTH - 0.6), 8.1, 0);
-          upperViaductGroup.add(arm);
-
-          const bulb = new THREE.Mesh(bulbGeo, this.lampBulbMat);
-          bulb.position.set(side * (HIGHWAY_CONFIG.ROAD_HALF_WIDTH - 1.55), 7.98, 0);
-          upperViaductGroup.add(bulb);
-        }
-      }
       group.add(upperViaductGroup);
+
+      // Deterministic street light poles (toggled by worldSegIdx % 2 === 0 to match 1:1 solid physics colliders!)
+      const lampPoleGroup = new THREE.Group();
+      const leftLampGroup = new THREE.Group();
+      leftLampGroup.position.set(-(HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 0.48), 0, 0);
+      const leftPoleMesh = new THREE.Mesh(poleGeo, poleMat);
+      leftPoleMesh.position.set(0, 4.1, 0);
+      leftLampGroup.add(leftPoleMesh);
+      const leftLampFooting = new THREE.Mesh(poleFootingGeo, jerseyMat);
+      leftLampFooting.position.set(0, 0.23, 0);
+      leftLampFooting.visible = false;
+      leftLampGroup.add(leftLampFooting);
+      const leftArm = new THREE.Mesh(armGeo, poleMat);
+      leftArm.position.set(1.08, 8.1, 0);
+      leftLampGroup.add(leftArm);
+      const leftBulb = new THREE.Mesh(bulbGeo, this.lampBulbMat);
+      leftBulb.position.set(2.03, 7.98, 0);
+      leftLampGroup.add(leftBulb);
+      // Secondary arm illuminating oncoming highway when Oncoming is ON
+      const leftLampOncomingArm = new THREE.Mesh(armGeo, poleMat);
+      leftLampOncomingArm.position.set(-1.08, 8.1, 0);
+      leftLampOncomingArm.visible = false;
+      leftLampGroup.add(leftLampOncomingArm);
+      const leftLampOncomingBulb = new THREE.Mesh(bulbGeo, this.lampBulbMat);
+      leftLampOncomingBulb.position.set(-2.03, 7.98, 0);
+      leftLampOncomingBulb.visible = false;
+      leftLampGroup.add(leftLampOncomingBulb);
+      lampPoleGroup.add(leftLampGroup);
+
+      const rightPole = new THREE.Mesh(poleGeo, poleMat);
+      rightPole.position.set(HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 0.48, 4.1, 0);
+      lampPoleGroup.add(rightPole);
+      const rightArm = new THREE.Mesh(armGeo, poleMat);
+      rightArm.position.set(HIGHWAY_CONFIG.ROAD_HALF_WIDTH - 0.6, 8.1, 0);
+      lampPoleGroup.add(rightArm);
+      const rightBulb = new THREE.Mesh(bulbGeo, this.lampBulbMat);
+      rightBulb.position.set(HIGHWAY_CONFIG.ROAD_HALF_WIDTH - 1.55, 7.98, 0);
+      lampPoleGroup.add(rightBulb);
+      group.add(lampPoleGroup);
 
       // A. NEON TOKYO TUNNEL SHELL (Yokohane / Shuto C1 underground tubes!)
       const tunnelShell = new THREE.Group();
@@ -959,13 +1006,21 @@ export class ShutoScene {
 
       // B. RAINBOW SUSPENSION BRIDGE TOWERS & ILLUMINATED CABLES!
       const bridgeTowers = new THREE.Group();
+      const bridgeLeftPylon = new THREE.Mesh(pylonGeo, towerMat);
+      bridgeLeftPylon.position.set(-(HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 1.4), 16, 0);
+      bridgeTowers.add(bridgeLeftPylon);
+      const bridgeLeftAccent = new THREE.Mesh(accentStripGeo, cableGlowMat);
+      bridgeLeftAccent.position.set(-(HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 0.78), 16, 0);
+      bridgeTowers.add(bridgeLeftAccent);
+
+      const bridgeRightPylon = new THREE.Mesh(pylonGeo, towerMat);
+      bridgeRightPylon.position.set(HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 1.4, 16, 0);
+      bridgeTowers.add(bridgeRightPylon);
+      const bridgeRightAccent = new THREE.Mesh(accentStripGeo, cableGlowMat);
+      bridgeRightAccent.position.set(HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 0.78, 16, 0);
+      bridgeTowers.add(bridgeRightAccent);
+
       for (const side of [-1, 1] as const) {
-        const pylon = new THREE.Mesh(pylonGeo, towerMat);
-        pylon.position.set(side * (HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 1.4), 16, 0);
-        bridgeTowers.add(pylon);
-        const accentStrip = new THREE.Mesh(accentStripGeo, cableGlowMat);
-        accentStrip.position.set(side * (HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 0.78), 16, 0);
-        bridgeTowers.add(accentStrip);
         for (const cz of [-14, -7, 7, 14]) {
           const cable = new THREE.Mesh(cableGeo, pinkGlowMat);
           cable.position.set(side * (HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 1.1), 12.5, cz);
@@ -993,11 +1048,17 @@ export class ShutoScene {
       const overNeonUnder = new THREE.Mesh(overNeonUnderGeo, cableGlowMat);
       overNeonUnder.position.set(0, 7.95, 4.5);
       crossingOverpass.add(overNeonUnder);
-      for (const px of [-HIGHWAY_CONFIG.ROAD_HALF_WIDTH - 2.6, HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 2.6]) {
-        const pier = new THREE.Mesh(pierGeo, concreteDeckMat);
-        pier.position.set(px, 4.2, 0);
-        crossingOverpass.add(pier);
-      }
+      const overpassLeftPier = new THREE.Mesh(pierGeo, concreteDeckMat);
+      overpassLeftPier.position.set(-HIGHWAY_CONFIG.ROAD_HALF_WIDTH - 2.6, 4.2, 0);
+      crossingOverpass.add(overpassLeftPier);
+      const overpassRightPier = new THREE.Mesh(pierGeo, concreteDeckMat);
+      overpassRightPier.position.set(HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 2.6, 4.2, 0);
+      crossingOverpass.add(overpassRightPier);
+      // Solid center-median overpass support pier when Oncoming 2-lane is enabled (clears oncoming lane -1!)
+      const overpassMedianPier = new THREE.Mesh(medianPierGeo, jerseyMat);
+      overpassMedianPier.position.set(ONCOMING_MEDIAN_CENTER_X, 4.3, 0);
+      overpassMedianPier.visible = false;
+      crossingOverpass.add(overpassMedianPier);
       const crossingCarLights = new THREE.Group();
       for (let c = 0; c < 4; c++) {
         const lightBlob = new THREE.Mesh(
@@ -1053,11 +1114,12 @@ export class ShutoScene {
         gateSign.position.set(gx, 7.5, 3.25);
         tollArch.add(gateSign);
       }
-      for (const side of [-1, 1] as const) {
-        const col = new THREE.Mesh(tollColGeo, canopyMat);
-        col.position.set(side * (HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 1.2), 4.1, 0);
-        tollArch.add(col);
-      }
+      const tollLeftCol = new THREE.Mesh(tollColGeo, canopyMat);
+      tollLeftCol.position.set(-(HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 1.2), 4.1, 0);
+      tollArch.add(tollLeftCol);
+      const tollRightCol = new THREE.Mesh(tollColGeo, canopyMat);
+      tollRightCol.position.set(HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 1.2, 4.1, 0);
+      tollArch.add(tollRightCol);
       tollArch.visible = false;
       group.add(tollArch);
 
@@ -1089,35 +1151,43 @@ export class ShutoScene {
         oncomingDeckGroup.add(oncDash);
       }
 
-      // Center separator curb/rumble strip (-9.0 to -10.8) + reflective orange flexible bollards!
+      // Rough raised concrete splitter curb (-9.0 to -10.8) + rumble chevron blocks + reflective bollards!
+      const medianCurb = new THREE.Mesh(medianCurbGeo, concreteDeckMat);
+      medianCurb.position.set(ONCOMING_MEDIAN_CENTER_X, 0.08, 0);
+      oncomingDeckGroup.add(medianCurb);
+
       const medianStrip = new THREE.Mesh(
-        new THREE.PlaneGeometry(1.8, SEGMENT_LENGTH),
+        new THREE.PlaneGeometry(1.74, SEGMENT_LENGTH),
         this.closedShoulderMat
       );
       medianStrip.rotation.x = -Math.PI / 2;
-      medianStrip.position.set(-9.9, 0.035, 0);
+      medianStrip.position.set(ONCOMING_MEDIAN_CENTER_X, 0.165, 0);
       oncomingDeckGroup.add(medianStrip);
 
       for (const bz of [-8.2, -2.7, 2.7, 8.2]) {
+        const rumblePad = new THREE.Mesh(medianRumbleBlockGeo, jerseyMat);
+        rumblePad.position.set(ONCOMING_MEDIAN_CENTER_X, 0.19, bz);
+        oncomingDeckGroup.add(rumblePad);
+
         const bollardBase = new THREE.Mesh(
-          new THREE.BoxGeometry(0.28, 0.14, 0.28),
-          concreteDeckMat
+          new THREE.BoxGeometry(0.32, 0.18, 0.32),
+          darkSteelMat
         );
-        bollardBase.position.set(-9.9, 0.07, bz);
+        bollardBase.position.set(ONCOMING_MEDIAN_CENTER_X, 0.24, bz);
         oncomingDeckGroup.add(bollardBase);
 
         const bollardPost = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.065, 0.075, 0.82, 6),
+          new THREE.CylinderGeometry(0.075, 0.085, 0.88, 6),
           tunnelAmberStripMat
         );
-        bollardPost.position.set(-9.9, 0.48, bz);
+        bollardPost.position.set(ONCOMING_MEDIAN_CENTER_X, 0.68, bz);
         oncomingDeckGroup.add(bollardPost);
 
         const bollardRef = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.072, 0.072, 0.16, 6),
+          new THREE.CylinderGeometry(0.082, 0.082, 0.16, 6),
           headDotMat
         );
-        bollardRef.position.set(-9.9, 0.72, bz);
+        bollardRef.position.set(ONCOMING_MEDIAN_CENTER_X, 0.92, bz);
         oncomingDeckGroup.add(bollardRef);
       }
 
@@ -1278,13 +1348,23 @@ export class ShutoScene {
         rightHazardBeacon,
         oncomingDeckGroup,
         upperViaductGroup,
+        lampPoleGroup,
+        leftLampGroup,
+        leftLampFooting,
+        leftLampOncomingArm,
+        leftLampOncomingBulb,
         tunnelShell,
         bridgeTowers,
+        bridgeLeftPylon,
+        bridgeLeftAccent,
         crossingOverpass,
+        overpassLeftPier,
+        overpassMedianPier,
         crossingCarLights,
         underpassDeck,
         underpassCarLights,
         tollArch,
+        tollLeftCol,
         forkDividerGroup,
         forkGorePlane,
         forkBarrierGroup,
@@ -1435,8 +1515,15 @@ export class ShutoScene {
       ['TOKYO LOOP', 'NO HESI // 175 MPH', '#4ade80', '#e879f9'],
     ];
 
-    const pillarGeo = new THREE.BoxGeometry(0.65, 9.2, 0.65);
-    const beamGeo = new THREE.BoxGeometry(HIGHWAY_CONFIG.ROAD_WIDTH + 2.2, 0.65, 0.65);
+    const pillarGeo = new THREE.BoxGeometry(0.68, 9.2, 0.68);
+    const plinthGeo = new THREE.BoxGeometry(1.04, 0.95, 1.12);
+    const plinthMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: createConcreteJerseyDividerTexture(),
+      roughness: 0.82,
+      metalness: 0.08,
+    });
+    const beamGeo = new THREE.BoxGeometry(HIGHWAY_CONFIG.ROAD_WIDTH + 2.6, 0.65, 0.65);
     const boardGeo = new THREE.BoxGeometry(12.4, 2.05, 0.25);
 
     for (let i = 0; i < GANTRY_COUNT; i++) {
@@ -1445,6 +1532,11 @@ export class ShutoScene {
       const leftPillar = new THREE.Mesh(pillarGeo, steelMat);
       leftPillar.position.set(-HIGHWAY_CONFIG.ROAD_HALF_WIDTH - 0.5, 4.6, 0);
       group.add(leftPillar);
+
+      const leftPlinth = new THREE.Mesh(plinthGeo, plinthMat);
+      leftPlinth.position.set(ONCOMING_MEDIAN_CENTER_X, 0.475, 0);
+      leftPlinth.visible = false;
+      group.add(leftPlinth);
 
       const rightPillar = new THREE.Mesh(pillarGeo, steelMat);
       rightPillar.position.set(HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 0.5, 4.6, 0);
@@ -1466,7 +1558,7 @@ export class ShutoScene {
       group.add(board);
 
       this.scene.add(group);
-      this.gantries.push({ group, slotIndex: i });
+      this.gantries.push({ group, leftPillar, leftPlinth, slotIndex: i });
     }
   }
 
@@ -1934,7 +2026,22 @@ export class ShutoScene {
         seg.upperViaductGroup.visible = !isTunnel;
 
         const absIdx = Math.abs(worldSegIdx);
+        // 1:1 deterministic street light pole visibility & median concrete footing alignment!
+        seg.lampPoleGroup.visible = !isTunnel && absIdx % 2 === 0;
+        seg.leftLampGroup.position.x = oncomingOn
+          ? ONCOMING_MEDIAN_CENTER_X
+          : -(HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 0.48);
+        seg.leftLampFooting.visible = oncomingOn;
+        seg.leftLampOncomingArm.visible = oncomingOn;
+        seg.leftLampOncomingBulb.visible = oncomingOn;
+
         seg.bridgeTowers.visible = bounds.feature === 'suspension_bridge' && absIdx % 5 === 0;
+        seg.bridgeLeftPylon.position.x = oncomingOn
+          ? ONCOMING_MEDIAN_CENTER_X
+          : -(HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 1.4);
+        seg.bridgeLeftAccent.position.x = oncomingOn
+          ? ONCOMING_MEDIAN_CENTER_X + 0.62
+          : -(HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 0.78);
 
         // Non-repeating deterministic hash for overhead crossing overpasses (with subtle angle variation!)
         const hashA = (absIdx * 37 + 11) % 13;
@@ -1945,7 +2052,9 @@ export class ShutoScene {
         seg.showOverpass = showOverpass;
         seg.crossingOverpass.visible = showOverpass;
         if (showOverpass) {
-          seg.crossingOverpass.rotation.y = (((absIdx * 7) % 5) - 2) * 0.08;
+          seg.crossingOverpass.rotation.y = oncomingOn ? 0 : (((absIdx * 7) % 5) - 2) * 0.08;
+          seg.overpassLeftPier.position.x = oncomingOn ? -19.5 : -HIGHWAY_CONFIG.ROAD_HALF_WIDTH - 2.6;
+          seg.overpassMedianPier.visible = oncomingOn;
         }
 
         // True Over-AND-Under Flyovers: active cross-highway running UNDERNEATH our elevated deck!
@@ -1961,6 +2070,9 @@ export class ShutoScene {
         }
 
         seg.tollArch.visible = bounds.feature === 'toll_plaza' && absIdx % 5 === 1;
+        seg.tollLeftCol.position.x = oncomingOn
+          ? ONCOMING_MEDIAN_CENTER_X
+          : -(HIGHWAY_CONFIG.ROAD_HALF_WIDTH + 1.2);
 
         const leftClosedW = Math.max(0, bounds.leftEdgeX - -HIGHWAY_CONFIG.ROAD_HALF_WIDTH);
         if (leftClosedW > 0.25) {
@@ -2019,13 +2131,13 @@ export class ShutoScene {
       }
     }
 
-    // 2. Update overhead highway gantries (hidden inside tunnels!)
+    // 2. Update overhead highway gantries (hidden inside tunnels; median pillar aligns 1:1 when oncoming ON!)
     const baseGantryIdx = Math.floor(playerZ / GANTRY_SPACING);
     const rearGantries = lookBackRatio > 0.35 ? 3 : 1;
     for (let i = 0; i < this.gantries.length; i++) {
       const g = this.gantries[i];
       const worldGantryIdx = baseGantryIdx + i - rearGantries;
-      const worldZ = worldGantryIdx * GANTRY_SPACING + 48;
+      const worldZ = worldGantryIdx * GANTRY_SPACING + HIGHWAY_GANTRY_PHASE_Z;
       const relZ = -(worldZ - playerZ);
       const curveX = roadCurveOffset(worldZ, mapId) - baseCurve;
       const relY = roadElevationAtZ(worldZ, mapId) - baseElev;
@@ -2033,6 +2145,8 @@ export class ShutoScene {
       const boundsAtG = getRoadBoundsAtZ(worldZ, mapId);
 
       g.group.visible = boundsAtG.feature !== 'tunnel';
+      g.leftPillar.position.x = oncomingOn ? ONCOMING_MEDIAN_CENTER_X : -HIGHWAY_CONFIG.ROAD_HALF_WIDTH - 0.5;
+      g.leftPlinth.visible = oncomingOn;
       g.group.position.set(curveX, relY, relZ);
       g.group.rotation.y = -Math.atan(slope);
     }
@@ -3307,130 +3421,6 @@ export class ShutoScene {
       ctx.fillStyle = `rgba(240, 249, 255, ${(state.speedTrapFlashAlpha * 0.42).toFixed(3)})`;
       ctx.fillRect(0, 0, W, H);
       ctx.restore();
-    }
-
-    // 2A. Crisp Horizon Vehicle Light Beacons (makes far-away traffic 90m-450m ahead readable despite pixel art!)
-    if (state.phase !== 'title') {
-      const focusZ = state.spectateTarget ? state.spectateTarget.z : state.player.z;
-      const horizonMaxDist =
-        state.graphics?.viewDistance === 'ultra' ? 465 : state.graphics?.viewDistance === 'standard' ? 265 : 395;
-      const policeStrobeTick = Math.floor(state.elapsedSec * 7.5) % 2 === 0;
-      const hazardTick = Math.floor(state.elapsedSec * 5.2) % 2 === 0;
-
-      const drawLightPip = (
-        worldX: number,
-        worldY: number,
-        worldZ: number,
-        fillHex: string,
-        glowHex: string,
-        sizePx: number
-      ) => {
-        _projVec.set(worldX, worldY, worldZ);
-        _projVec.project(this.camera);
-        if (_projVec.z < -1 || _projVec.z > 1) return;
-        const sx = Math.round((_projVec.x * 0.5 + 0.5) * W);
-        const sy = Math.round((-_projVec.y * 0.5 + 0.5) * H);
-        if (sx < 8 || sx > W - 8 || sy < 8 || sy > H - 8) return;
-        if (isCockpit && (sy < H * 0.04 || sy > H * 0.62 || sx < W * 0.06 || sx > W * 0.94)) return;
-
-        ctx.fillStyle = glowHex;
-        ctx.fillRect(sx - sizePx, sy - sizePx, sizePx * 2, sizePx * 2);
-        ctx.fillStyle = fillHex;
-        const half = Math.max(1, Math.floor(sizePx * 0.6));
-        ctx.fillRect(sx - half, sy - half, Math.max(2, half * 2), Math.max(2, half * 2));
-      };
-
-      for (let i = 0; i < state.npcs.length; i++) {
-        const npc = state.npcs[i];
-        const relZ = -(npc.z - focusZ);
-        const absRelZ = Math.abs(relZ);
-        if (absRelZ < 90 || absRelZ > horizonMaxDist) continue;
-
-        const dim = NPC_DIMENSIONS[npc.type];
-        const curveX = roadCurveOffset(npc.z, mapId) - baseCurve;
-        const relY = roadElevationAtZ(npc.z, mapId) - baseElev;
-        const dist = absRelZ;
-        const pip = Math.max(2, Math.min(4, Math.round(620 / dist)));
-        const lightSpanX = Math.max(0.55, dim.width * 0.36);
-        const lightZ = relZ + (npc.isOncoming ? -dim.length * 0.45 : dim.length * 0.45);
-        const lightY = relY + Math.min(0.95, dim.height * 0.34);
-
-        const isHeavy =
-          npc.type === 'bus' ||
-          npc.type === 'semi_truck' ||
-          npc.type === 'box_truck' ||
-          npc.type === 'flatbed_truck';
-        const isPoliceNpc = npc.spec.livery === 'police';
-        const isHazard = Boolean(npc.isRoadblock || (npc.crashHazardTimer ?? 0) > 0);
-
-        if (npc.isOncoming) {
-          drawLightPip(curveX + npc.x - lightSpanX, lightY, lightZ, '#f0f9ff', 'rgba(125,211,252,0.45)', pip);
-          drawLightPip(curveX + npc.x + lightSpanX, lightY, lightZ, '#f0f9ff', 'rgba(125,211,252,0.45)', pip);
-        } else {
-          const tailCore = npc.isBraking ? '#ff7b8a' : '#ff2438';
-          const tailGlow = npc.isBraking ? 'rgba(255,40,60,0.58)' : 'rgba(220,30,45,0.34)';
-          const tailSize = npc.isBraking ? pip + 1 : pip;
-          drawLightPip(curveX + npc.x - lightSpanX, lightY, lightZ, tailCore, tailGlow, tailSize);
-          drawLightPip(curveX + npc.x + lightSpanX, lightY, lightZ, tailCore, tailGlow, tailSize);
-        }
-
-        if (isHeavy) {
-          const roofY = relY + dim.height - 0.1;
-          drawLightPip(curveX + npc.x - lightSpanX * 0.72, roofY, relZ, '#fcd34d', 'rgba(245,158,11,0.35)', 2);
-          drawLightPip(curveX + npc.x, roofY, relZ, '#fcd34d', 'rgba(245,158,11,0.35)', 2);
-          drawLightPip(curveX + npc.x + lightSpanX * 0.72, roofY, relZ, '#fcd34d', 'rgba(245,158,11,0.35)', 2);
-        }
-
-        if (isHazard && hazardTick) {
-          drawLightPip(curveX + npc.x, relY + dim.height * 0.65, relZ, '#fde047', 'rgba(245,158,11,0.5)', pip + 1);
-        }
-
-        if (isPoliceNpc) {
-          const strobeY = relY + dim.height + 0.08;
-          drawLightPip(
-            curveX + npc.x - 0.35,
-            strobeY,
-            relZ,
-            policeStrobeTick ? '#ff3b4e' : '#1e3a8a',
-            policeStrobeTick ? 'rgba(255,30,50,0.65)' : 'rgba(30,58,138,0.2)',
-            pip + 1
-          );
-          drawLightPip(
-            curveX + npc.x + 0.35,
-            strobeY,
-            relZ,
-            !policeStrobeTick ? '#38bdf8' : '#7f1d1d',
-            !policeStrobeTick ? 'rgba(56,189,248,0.65)' : 'rgba(127,29,29,0.2)',
-            pip + 1
-          );
-        }
-      }
-
-      for (let i = 0; i < state.remoteRacers.length; i++) {
-        const r = state.remoteRacers[i];
-        if (r.id === state.selfId || r.inLobby) continue;
-        const smoothed = this.remoteRigs.get(r.id);
-        const rx = smoothed ? smoothed.smoothX : r.x;
-        const rz = smoothed ? smoothed.smoothZ : r.z;
-        const relZ = -(rz - focusZ);
-        const absRelZ = Math.abs(relZ);
-        if (absRelZ < 90 || absRelZ > horizonMaxDist) continue;
-        const curveX = roadCurveOffset(rz, mapId) - baseCurve;
-        const relY = roadElevationAtZ(rz, mapId) - baseElev;
-        const pip = Math.max(2, Math.min(4, Math.round(620 / absRelZ)));
-        drawLightPip(curveX + rx - 0.68, relY + 0.72, relZ + 2.0, '#fb7185', 'rgba(251,113,133,0.45)', pip);
-        drawLightPip(curveX + rx + 0.68, relY + 0.72, relZ + 2.0, '#fb7185', 'rgba(251,113,133,0.45)', pip);
-        if (r.role === 'cop' && r.sirenOn) {
-          drawLightPip(
-            curveX + rx - 0.3,
-            relY + 1.55,
-            relZ,
-            policeStrobeTick ? '#ff3b4e' : '#38bdf8',
-            policeStrobeTick ? 'rgba(255,30,50,0.6)' : 'rgba(56,189,248,0.6)',
-            pip + 1
-          );
-        }
-      }
     }
 
     // 2. World-projected floating pixel player name tags (smoothed & screen-space de-overlapped!)

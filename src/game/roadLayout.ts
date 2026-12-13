@@ -770,3 +770,197 @@ export function clampCarOutsideRoadHazards(
 
   return { x: outX, vx: outVx, hitSeparator, pushDir };
 }
+
+// Shared 1:1 world geometry constants synced between physics colliders & ShutoScene 3D meshes!
+export const HIGHWAY_SEGMENT_LENGTH = 22;
+export const HIGHWAY_GANTRY_SPACING = 118;
+export const HIGHWAY_GANTRY_PHASE_Z = 48;
+export const ONCOMING_MEDIAN_CENTER_X = -9.9;
+export const ONCOMING_MEDIAN_OUTER_X = -10.8;
+export const ONCOMING_OUTER_WALL_X = -18.0;
+
+export type SolidPillarKind =
+  | 'light_pole'
+  | 'gantry_pillar'
+  | 'bridge_pylon'
+  | 'overpass_pier'
+  | 'toll_column';
+
+export interface SolidRoadPillar {
+  kind: SolidPillarKind;
+  x: number;
+  z: number;
+  halfW: number;
+  halfL: number;
+}
+
+/**
+ * Deterministically enumerates every solid physical pole, gantry column, bridge pylon,
+ * overpass pier, and toll pillar near `zMeters` (1:1 matched to ShutoScene 3D meshes!).
+ */
+export function getSolidMedianPillarsNearZ(
+  zMeters: number,
+  mapId: MapId = 'shuto_c1',
+  oncomingEnabled: boolean = false
+): SolidRoadPillar[] {
+  if (!oncomingEnabled) return [];
+  const pillars: SolidRoadPillar[] = [];
+  const centerSeg = Math.round(zMeters / HIGHWAY_SEGMENT_LENGTH);
+
+  for (let segIdx = centerSeg - 2; segIdx <= centerSeg + 2; segIdx++) {
+    const segZ = segIdx * HIGHWAY_SEGMENT_LENGTH;
+    const absIdx = Math.abs(segIdx);
+    const bounds = getRoadBoundsAtZ(segZ, mapId);
+
+    // 1. Center-median highway street light pole (every 2 segments = 44m)
+    if (absIdx % 2 === 0) {
+      pillars.push({
+        kind: 'light_pole',
+        x: ONCOMING_MEDIAN_CENTER_X,
+        z: segZ,
+        halfW: 0.42,
+        halfL: 0.42,
+      });
+    }
+
+    // 2. Rainbow suspension bridge massive tower pylon
+    if (bounds.feature === 'suspension_bridge' && absIdx % 5 === 0) {
+      pillars.push({
+        kind: 'bridge_pylon',
+        x: ONCOMING_MEDIAN_CENTER_X,
+        z: segZ,
+        halfW: 0.78,
+        halfL: 0.92,
+      });
+    }
+
+    // 3. Crossing overpass median concrete pier (matches ShutoScene hashA/hashB!)
+    const hashA = (absIdx * 37 + 11) % 13;
+    const hashB = (absIdx * 23 + 5) % 17;
+    const showOverpass =
+      (bounds.feature === 'overpass_crossing' || bounds.feature === 'flyover_climb') &&
+      (hashA === 0 || hashB === 0);
+    if (showOverpass) {
+      pillars.push({
+        kind: 'overpass_pier',
+        x: ONCOMING_MEDIAN_CENTER_X,
+        z: segZ,
+        halfW: 0.68,
+        halfL: 0.95,
+      });
+    }
+
+    // 4. Toll plaza canopy median column
+    if (bounds.feature === 'toll_plaza' && absIdx % 5 === 1) {
+      pillars.push({
+        kind: 'toll_column',
+        x: ONCOMING_MEDIAN_CENTER_X,
+        z: segZ,
+        halfW: 0.65,
+        halfL: 0.85,
+      });
+    }
+  }
+
+  // 5. Overhead highway LED gantry median pillar (every 118m at +48m phase)
+  const centerGantry = Math.round((zMeters - HIGHWAY_GANTRY_PHASE_Z) / HIGHWAY_GANTRY_SPACING);
+  for (let gIdx = centerGantry - 1; gIdx <= centerGantry + 1; gIdx++) {
+    const gz = gIdx * HIGHWAY_GANTRY_SPACING + HIGHWAY_GANTRY_PHASE_Z;
+    const boundsAtG = getRoadBoundsAtZ(gz, mapId);
+    if (boundsAtG.feature !== 'tunnel') {
+      pillars.push({
+        kind: 'gantry_pillar',
+        x: ONCOMING_MEDIAN_CENTER_X,
+        z: gz,
+        halfW: 0.52,
+        halfL: 0.56,
+      });
+    }
+  }
+
+  return pillars;
+}
+
+export interface SolidPillarHitResult {
+  x: number;
+  z: number;
+  vx: number;
+  hitPillar: boolean;
+  headOn: boolean;
+  pillarKind: SolidPillarKind | null;
+}
+
+/**
+ * Swept-Z + lateral AABB collision solver against solid highway poles and bridge/gantry pillars.
+ * Prevents high-speed cars from ever tunneling or phasing through median poles!
+ */
+export function resolveSolidPillarCollision(
+  prevX: number,
+  prevZ: number,
+  nextX: number,
+  nextZ: number,
+  vx: number,
+  carHalfW: number,
+  carHalfL: number,
+  mapId: MapId = 'shuto_c1',
+  oncomingEnabled: boolean = false
+): SolidPillarHitResult {
+  if (!oncomingEnabled) {
+    return { x: nextX, z: nextZ, vx, hitPillar: false, headOn: false, pillarKind: null };
+  }
+
+  const pillars = getSolidMedianPillarsNearZ((prevZ + nextZ) * 0.5, mapId, oncomingEnabled);
+  let outX = nextX;
+  let outZ = nextZ;
+  let outVx = vx;
+  let hitPillar = false;
+  let headOn = false;
+  let pillarKind: SolidPillarKind | null = null;
+
+  // Sweep in small sub-steps so even a 230 MPH car (~5m per frame) never tunnels past a 0.84m pole!
+  const dzTotal = nextZ - prevZ;
+  const steps = Math.max(1, Math.min(8, Math.ceil(Math.abs(dzTotal) / 0.75)));
+
+  for (let s = 1; s <= steps; s++) {
+    const t = s / steps;
+    const curX = prevX + (outX - prevX) * t;
+    const curZ = prevZ + (outZ - prevZ) * t;
+
+    for (let i = 0; i < pillars.length; i++) {
+      const p = pillars[i];
+      const sumW = carHalfW + p.halfW;
+      const sumL = carHalfL + p.halfL;
+      const dx = curX - p.x;
+      const dz = curZ - p.z;
+      if (Math.abs(dx) < sumW && Math.abs(dz) < sumL) {
+        const overlapX = sumW - Math.abs(dx);
+        const overlapZ = sumL - Math.abs(dz);
+        const pushRight = dx === 0 ? (outVx >= 0 ? 1 : -1) : dx > 0 ? 1 : -1;
+
+        // Head-on impact if car approached from behind the pillar or is deeply centered on it
+        const approachedFromRear = prevZ + carHalfL <= p.z - p.halfL + 0.55;
+        const isHeadOn = approachedFromRear || overlapX > overlapZ * 0.58;
+
+        hitPillar = true;
+        pillarKind = p.kind;
+
+        if (isHeadOn) {
+          headOn = true;
+          // Hard solid stop + violent lateral deflection out of the pillar footprint!
+          outZ = Math.min(outZ, p.z - sumL - 0.14);
+          outX = p.x + pushRight * (sumW + 0.22);
+          outVx = pushRight * Math.max(4.5, Math.abs(outVx) * 0.55);
+        } else {
+          // Glancing side slam off the pole/column
+          outX = p.x + pushRight * (sumW + 0.12);
+          outVx = pushRight * Math.max(3.6, Math.abs(outVx) * 0.52);
+        }
+
+        return { x: outX, z: outZ, vx: outVx, hitPillar, headOn, pillarKind };
+      }
+    }
+  }
+
+  return { x: outX, z: outZ, vx: outVx, hitPillar, headOn, pillarKind };
+}
+

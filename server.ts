@@ -364,7 +364,19 @@ function createRoom(
   const settings = sanitizeSettings({ ...initialSettings, trafficSeed: seed }, DEFAULT_ROOM_SETTINGS);
   const traffic = createTrafficState();
   const trafficRand = createSeededRand(seed);
-  seedInitialTraffic(traffic, 0, settings.density, trafficRand, settings.mapId, settings.trafficSpeed);
+  seedInitialTraffic(
+    traffic,
+    0,
+    settings.density,
+    trafficRand,
+    settings.mapId,
+    settings.trafficSpeed,
+    {
+      roadSplitsEnabled: settings.roadSplitsEnabled,
+      constructionZonesEnabled: settings.constructionZonesEnabled,
+    },
+    settings.oncomingTraffic
+  );
 
   const modeMeta = GAME_MODES[settings.gameMode] ?? GAME_MODES.endless;
   const room: RoomState = {
@@ -2773,7 +2785,12 @@ async function startServer() {
           currentRoom.settings.density,
           currentRoom.trafficRand,
           currentRoom.settings.mapId,
-          currentRoom.settings.trafficSpeed
+          currentRoom.settings.trafficSpeed,
+          {
+            roadSplitsEnabled: currentRoom.settings.roadSplitsEnabled,
+            constructionZonesEnabled: currentRoom.settings.constructionZonesEnabled,
+          },
+          currentRoom.settings.oncomingTraffic
         );
 
         const spawnPositions: Record<string, { x: number; z: number; speedKmh: number }> = {};
@@ -3101,7 +3118,12 @@ async function startServer() {
             currentRoom.settings.density,
             currentRoom.trafficRand,
             currentRoom.settings.mapId,
-            currentRoom.settings.trafficSpeed
+            currentRoom.settings.trafficSpeed,
+            {
+              roadSplitsEnabled: currentRoom.settings.roadSplitsEnabled,
+              constructionZonesEnabled: currentRoom.settings.constructionZonesEnabled,
+            },
+            currentRoom.settings.oncomingTraffic
           );
         }
         reconcileRoomBotsAndRoles(currentRoom, currentRoom.settings.gameMode !== prevMode);

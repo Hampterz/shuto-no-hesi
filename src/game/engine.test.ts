@@ -24,10 +24,12 @@ import {
   updateProximityMultiplier,
 } from './physics';
 import {
+  ONCOMING_MEDIAN_CENTER_X,
   clampCarOutsideRoadHazards,
   getRoadBoundsAtZ,
   getRoadHazardAtZ,
   getSafeLaneRangeAtZ,
+  getSolidMedianPillarsNearZ,
   isLaneBlockedByRoadHazard,
 } from './roadLayout';
 import {
@@ -2331,6 +2333,136 @@ test('Ramp Up scales cop units strictly by stars (1-5), nerfed cop speed is outr
     yaw = stepCockpitLookAngle(yaw, 0, 0.05);
   }
   assert.ok(Math.abs(yaw - Math.PI * 2) < 0.05, `Releasing Q after >180 deg must settle cleanly to 2*PI (${yaw.toFixed(2)})`);
+});
+
+test('solid median poles/pillars stop high-speed cars without tunneling and median splitter suppresses NOS and bogs speed down', () => {
+  // 1) Solid median poles exist along the center divider (e.g. street light pole at z = 44m, gantry pillar at z = 48m)
+  const pillars = getSolidMedianPillarsNearZ(44, 'shuto_c1', true);
+  assert.ok(pillars.length >= 1, 'Expected solid street light/gantry pillars along the median at z=44m');
+  assert.ok(
+    pillars.some((p) => Math.abs(p.x - ONCOMING_MEDIAN_CENTER_X) < 0.05),
+    `Expected median pillar centered at x=${ONCOMING_MEDIAN_CENTER_X}`
+  );
+
+  // 2) Driving straight down the center median at 270 km/h hits a solid pole instead of phasing through it
+  const crasher = createInitialPlayerState();
+  crasher.x = ONCOMING_MEDIAN_CENTER_X;
+  crasher.z = 38.0;
+  crasher.speedKmh = 270;
+  crasher.cleanStreakSec = 18;
+  crasher.nos = 90;
+
+  let hitPillar = false;
+  let hitKind: string | null = null;
+  let maxZReached = crasher.z;
+  for (let i = 0; i < 20; i++) {
+    const res = stepPlayerPhysics(
+      crasher,
+      { throttle: true, brake: false, left: false, right: false, boost: true },
+      1 / 60,
+      i / 60,
+      false,
+      { mapId: 'shuto_c1', oncomingTraffic: true }
+    );
+    if (res.hitPillar) {
+      hitPillar = true;
+      hitKind = res.hitPillarKind ?? null;
+      break;
+    }
+    maxZReached = Math.max(maxZReached, crasher.z);
+  }
+  assert.equal(hitPillar, true, 'High-speed car driving down the median must slam into a solid pole/pillar');
+  assert.ok(hitKind !== null, 'Pillar impact must report pillar kind');
+  assert.ok(crasher.z < 44.5, `Car must not tunnel past the z=44m light pole (got z=${crasher.z.toFixed(2)}, maxZ=${maxZReached.toFixed(2)})`);
+  assert.ok(crasher.speedKmh < 120, `Head-on pillar crash must slash speed heavily (got ${crasher.speedKmh.toFixed(1)} km/h)`);
+  assert.equal(crasher.cleanStreakSec, 0, 'Pillar impact must reset clean streak');
+
+  // 3) Holding throttle + NOS on the median splitter between poles suppresses NOS and bogs speed down below 100 km/h
+  const splitterCheeser = createInitialPlayerState();
+  splitterCheeser.x = -9.6; // squarely on the median splitter strip between -10.8 and leftEdgeX (-9.0)
+  splitterCheeser.z = 4.0;
+  splitterCheeser.speedKmh = 260;
+  splitterCheeser.nos = 100;
+
+  for (let i = 0; i < 90; i++) {
+    // Keep z away from poles so we specifically test the rough splitter ground drag + anti-boost
+    splitterCheeser.z = 8.0 + (i % 6) * 0.4;
+    splitterCheeser.x = -9.6;
+    stepPlayerPhysics(
+      splitterCheeser,
+      { throttle: true, brake: false, left: false, right: false, boost: true },
+      1 / 30,
+      i / 30,
+      false,
+      { mapId: 'shuto_c1', oncomingTraffic: true }
+    );
+    assert.equal(splitterCheeser.isBoosting, false, 'NOS must remain locked while riding on the median splitter');
+  }
+  assert.ok(
+    splitterCheeser.speedKmh < 100,
+    `Riding the median splitter with full throttle + NOS must bog speed below 100 km/h (got ${splitterCheeser.speedKmh.toFixed(1)} km/h)`
+  );
+  assert.equal(splitterCheeser.nos, 100, 'Locked NOS on median should not drain NOS');
+});
+
+test('oncoming traffic seeds densely at launch and sustains lively 2-lane oncoming flow without starving or forming walls', () => {
+  const rand = makeSeededRand(202612);
+  const traffic = createTrafficState();
+  seedInitialTraffic(traffic, 0, 'normal', rand, 'shuto_c1', 'standard', undefined, true);
+
+  const initialOncoming = traffic.npcs.filter((n) => n.isOncoming);
+  assert.ok(
+    initialOncoming.length >= 8,
+    `Oncoming mode must seed dense oncoming cars immediately at launch (got ${initialOncoming.length})`
+  );
+
+  let playerZ = 0;
+  for (let step = 0; step < 180; step++) {
+    playerZ += 3.0;
+    stepTrafficAI(traffic, playerZ, 'normal', 1 / 30, rand, 215, 0, false, {
+      mapId: 'shuto_c1',
+      trafficSpeed: 'adaptive',
+      oncomingTraffic: true,
+    });
+  }
+  const sustainedNormal = traffic.npcs.filter((n) => n.isOncoming);
+  assert.ok(
+    sustainedNormal.length >= 10,
+    `Normal oncoming traffic should stay lively and dense (got ${sustainedNormal.length})`
+  );
+
+  // Rush hour should sustain even denser oncoming traffic across both oncoming lanes (-1 and -2)
+  const rushTraffic = createTrafficState();
+  seedInitialTraffic(rushTraffic, 0, 'rush_hour', rand, 'shuto_c1', 'standard', undefined, true);
+  let rushZ = 0;
+  for (let step = 0; step < 180; step++) {
+    rushZ += 3.0;
+    stepTrafficAI(rushTraffic, rushZ, 'rush_hour', 1 / 30, rand, 215, 0, false, {
+      mapId: 'shuto_c1',
+      trafficSpeed: 'adaptive',
+      oncomingTraffic: true,
+    });
+  }
+  const rushOncoming = rushTraffic.npcs.filter((n) => n.isOncoming);
+  assert.ok(
+    rushOncoming.length >= 14,
+    `Rush hour oncoming traffic must populate densely (got ${rushOncoming.length})`
+  );
+  const laneMinus1 = rushOncoming.filter((n) => n.lane === -1).length;
+  const laneMinus2 = rushOncoming.filter((n) => n.lane === -2).length;
+  assert.ok(laneMinus1 >= 4 && laneMinus2 >= 4, `Both oncoming lanes must be active (lane -1: ${laneMinus1}, lane -2: ${laneMinus2})`);
+
+  // Verify no side-by-side dead wall across both oncoming lanes
+  for (const car of rushOncoming) {
+    const otherLaneCar = rushOncoming.find(
+      (o) => o.id !== car.id && o.lane !== car.lane && Math.abs(o.z - car.z) < 8
+    );
+    assert.equal(
+      otherLaneCar,
+      undefined,
+      `Oncoming lanes must keep a passable stagger instead of a side-by-side dead wall at z=${car.z.toFixed(1)}`
+    );
+  }
 });
 
 
