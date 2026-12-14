@@ -780,8 +780,8 @@ function reconcileRoomBotsAndRoles(
 
     let bIndex = 0;
     for (const r of room.racers.values()) {
-      const shouldResetRole = resetPvpRoles || pickedNewCop || r.role === 'racer';
-      if (shouldResetRole) {
+      const shouldInitRole = resetPvpRoles || r.role === 'racer' || (!r.isBot && r.id === room.pvpCopId && r.role !== 'cop');
+      if (shouldInitRole) {
         if (!r.isBot && r.id === room.pvpCopId) {
           r.role = 'cop';
           r.sirenOn = true;
@@ -795,6 +795,10 @@ function reconcileRoomBotsAndRoles(
         r.pursuedByName = '';
       }
       if (r.isBot) {
+        if (r.role !== 'robber') {
+          r.role = 'robber';
+          r.sirenOn = false;
+        }
         const prof = BOT_PROFILES[bIndex % BOT_PROFILES.length];
         r.name = prof.name;
         r.tagColor = prof.tagColor;
@@ -1225,6 +1229,19 @@ setInterval(() => {
           r.z = packZ - 14;
           r.x = laneToX(2);
           r.speedKmh = 0;
+          if (!r.isBot) {
+            const cWs = room.clients.get(r.id);
+            if (cWs && cWs.readyState === WebSocket.OPEN) {
+              cWs.send(
+                JSON.stringify({
+                  type: 'player:teleported',
+                  x: r.x,
+                  z: r.z,
+                  speedKmh: 0,
+                })
+              );
+            }
+          }
         } else {
           r.z = packZ + (r.isBot ? 18 + rIdx * 12 : rIdx * 6);
           rIdx++;
@@ -1645,7 +1662,21 @@ setInterval(() => {
           }
 
           if (room.settings.gameMode === 'cops_robbers_pvp') {
-            const turnToCop = room.settings.pvpCaughtMode !== 'spectate';
+            const otherHumansAlive = Array.from(room.racers.values()).filter(
+              (r) => !r.isBot && r.id !== robber.id && r.role === 'robber' && !r.inLobby && !r.bustedOut
+            ).length;
+            const otherAnyAlive = Array.from(room.racers.values()).filter(
+              (r) => r.id !== robber.id && r.role === 'robber' && !r.inLobby && !r.bustedOut
+            ).length;
+            const remainingAfterBust = humans.length >= 2 ? otherHumansAlive : otherAnyAlive;
+
+            // Only convert busted human robbers to Cop when another robber remains alive in the round;
+            // never turn AI street bots into cops, and never flip the last robber just before round reset!
+            const turnToCop =
+              !robber.isBot &&
+              room.settings.pvpCaughtMode !== 'spectate' &&
+              remainingAfterBust > 0;
+
             if (turnToCop) {
               robber.role = 'cop';
               robber.sirenOn = true;
@@ -1658,27 +1689,26 @@ setInterval(() => {
               robber.bustProgress = 100;
               robber.pursuedByName = '';
             }
-            const remainingRobbers = Array.from(room.racers.values()).filter(
-              (r) => r.role === 'robber' && !r.inLobby && !r.bustedOut
-            ).length;
 
             broadcastRoom(room, {
               type: 'room:event',
               kind: 'bust',
               mode: 'cops_robbers_pvp',
               convertedToCop: turnToCop,
-              spectateMode: !turnToCop,
-              remainingRobbers,
+              spectateMode: !robber.isBot && !turnToCop && remainingAfterBust > 0,
+              remainingRobbers: remainingAfterBust,
               copId: busterId,
               copName: busterName,
               robberId: robber.id,
               robberName: robber.name,
               message: turnToCop
                 ? `${busterName} BUSTED ${robber.name}! SWITCHED TO COP SIDE!`
-                : `${busterName} BUSTED ${robber.name}! NOW SPECTATING!`,
+                : remainingAfterBust > 0 && !robber.isBot
+                  ? `${busterName} BUSTED ${robber.name}! NOW SPECTATING!`
+                  : `${busterName} BUSTED ${robber.name}!`,
             });
 
-            if (remainingRobbers === 0) {
+            if (remainingAfterBust === 0) {
               startNextPvpRound('cops', 'ALL ROBBERS BUSTED — COPS WIN!');
               break;
             }
@@ -2562,11 +2592,11 @@ async function startServer() {
       room.racers.set(clientId, record);
 
       const humanCount = Array.from(room.racers.values()).filter((r) => !r.isBot).length;
-      // In PvP Cops & Robbers, when a 2nd human joins, re-roll random human Cop & start fresh headstart!
-      if (room.settings.gameMode === 'cops_robbers_pvp' && humanCount === 2) {
+      // In PvP Cops & Robbers lobby (not mid-race!), when a 2nd human joins, pick a random human Cop
+      if (room.settings.gameMode === 'cops_robbers_pvp' && room.phase === 'lobby' && humanCount === 2) {
         room.pvpCopId = '';
       }
-      reconcileRoomBotsAndRoles(room, true);
+      reconcileRoomBotsAndRoles(room, room.phase === 'lobby');
 
       if (humanCount === 1) {
         let streetIdx = 0;
