@@ -221,6 +221,8 @@ export interface PhysicsStepOptions {
   startHoldFrozen?: boolean;
   roadSplitsEnabled?: boolean;
   constructionZonesEnabled?: boolean;
+  krillionSpeedModKmh?: number;
+  krillionAccelMult?: number;
 }
 
 export function stepPlayerPhysics(
@@ -413,12 +415,13 @@ export function stepPlayerPhysics(
   const puncturePenalty = (state.punctureTimer ?? 0) > 0 ? -48 : 0;
   const empPenalty = (state.empDisabledTimer ?? 0) > 0 ? -14 : 0;
   const smokePenalty = (state.smokeBlindTimer ?? 0) > 0 ? -42 : 0;
-  const maxInterceptorCap = copSpeedBonus > 0 ? 364 : 344;
+  const krillionSpeedMod = options?.krillionSpeedModKmh ?? 0;
+  const maxInterceptorCap = (copSpeedBonus > 0 ? 364 : 344) + Math.max(0, krillionSpeedMod);
   const topSpeed = Math.max(
     130,
     Math.min(
       maxInterceptorCap,
-      baseCap + draftBonus + flowSpeedBonus + tierSpeedMod + copSpeedBonus + pitRamBonus + puncturePenalty + empPenalty + smokePenalty
+      baseCap + draftBonus + flowSpeedBonus + tierSpeedMod + copSpeedBonus + pitRamBonus + puncturePenalty + empPenalty + smokePenalty + krillionSpeedMod
     )
   );
   if ((state.punctureTimer ?? 0) > 0) {
@@ -513,6 +516,7 @@ export function stepPlayerPhysics(
       tierAccelMult *
       copAccelBonusMult *
       pitRamAccelMult *
+      (options?.krillionAccelMult ?? 1.0) *
       perf.accelMult *
       (1 - state.rearGripLoss * 0.38);
     const headroom = Math.max(0.15, (topSpeed - state.speedKmh) / topSpeed);

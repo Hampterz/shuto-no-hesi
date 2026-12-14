@@ -1,6 +1,9 @@
 import {
   CrewModeState,
   CrownTagState,
+  KrillionOutcome,
+  KrillionSyncState,
+  KrillionTier,
   PlayerCarCustomization,
   PlayerCarModel,
   PlayerRole,
@@ -64,7 +67,20 @@ export interface MultiplayerCallbacks {
     spikeStrips?: SpikeStripHazard[];
     smokeClouds?: SmokeCloudZone[];
     crownTag?: CrownTagState;
+    krillionState?: KrillionSyncState | null;
     crewState: CrewModeState;
+  }) => void;
+  onKrillionFeedback?: (info: {
+    ok: boolean;
+    message: string;
+    tier?: KrillionTier;
+    points?: number;
+  }) => void;
+  onKrillionOutcome?: (info: {
+    roundNumber: number;
+    outcome: KrillionOutcome;
+    winnerName: string;
+    winnerScore: number;
   }) => void;
   onRoomLaunch?: (info: {
     roomCode: string;
@@ -356,6 +372,20 @@ export class MultiplayerClient {
               robberName: typeof msg.robberName === 'string' ? msg.robberName : undefined,
               winner: msg.winner === 'cops' || msg.winner === 'robbers' ? msg.winner : undefined,
             });
+          } else if (msg.type === 'krillion:feedback') {
+            this.callbacks.onKrillionFeedback?.({
+              ok: Boolean(msg.ok),
+              message: String(msg.message || ''),
+              tier: typeof msg.tier === 'string' ? (msg.tier as KrillionTier) : undefined,
+              points: typeof msg.points === 'number' ? msg.points : undefined,
+            });
+          } else if (msg.type === 'krillion:outcome') {
+            this.callbacks.onKrillionOutcome?.({
+              roundNumber: Number(msg.roundNumber || 1),
+              outcome: (msg.outcome as KrillionOutcome) || 'none',
+              winnerName: String(msg.winnerName || ''),
+              winnerScore: Number(msg.winnerScore || 0),
+            });
           } else if (msg.type === 'player:rammed') {
             if (this.pendingMode === 'create') return;
             this.callbacks.onRammed?.({
@@ -401,6 +431,7 @@ export class MultiplayerClient {
                 spikeStrips: Array.isArray(msg.spikeStrips) ? (msg.spikeStrips as SpikeStripHazard[]) : undefined,
                 smokeClouds: Array.isArray(msg.smokeClouds) ? (msg.smokeClouds as SmokeCloudZone[]) : undefined,
                 crownTag: msg.crownTag ? (msg.crownTag as CrownTagState) : undefined,
+                krillionState: (msg.krillionState as KrillionSyncState | null | undefined) ?? null,
                 crewState: (msg.crewState as CrewModeState) ?? {
                   crewScore: 0,
                   crewCombo: 1.0,
@@ -564,6 +595,11 @@ export class MultiplayerClient {
   public sendAdminReturnLobby(): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({ type: 'room:return_lobby' }));
+  }
+
+  public sendKrillionAnswer(answer: string): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'krillion:answer', answer }));
   }
 
   public sendPlayerReturnLobby(): void {

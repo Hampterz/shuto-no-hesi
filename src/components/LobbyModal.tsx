@@ -1380,6 +1380,40 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                         </span>
                       </div>
                     )}
+
+                    {/* Krillion Puffer Party Modifier (Available in ALL Game Modes!) */}
+                    <div className="pt-1.5 border-t border-[#1e2c48] flex items-center justify-between gap-2">
+                      <SettingTooltip text="Periodic Puffer Party trivia rounds! Cars auto-cruise safely while players type deep/rare answers for Overdrive & NOS buffs (or speed penalties).">
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          data-testid="toggle-krillion-enabled"
+                          onMouseEnter={() =>
+                            setHoverTip(
+                              'KRILLION PUFFER PARTY (ALL MODES): Periodic trivia rounds during the race — cars auto-cruise while you answer for Overdrive buffs or penalties!'
+                            )
+                          }
+                          onClick={() =>
+                            applyPatch({ krillionEnabled: !Boolean(settings.krillionEnabled) })
+                          }
+                          className={`px-2 py-1.5 border font-pixel text-[5.5px] flex items-center gap-1.5 ${
+                            settings.krillionEnabled
+                              ? 'border-[#38bdf8] bg-[#102644] text-cyan-200'
+                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                          } disabled:cursor-not-allowed`}
+                        >
+                          <Zap
+                            className={`w-3 h-3 ${
+                              settings.krillionEnabled ? 'text-[#fde047]' : 'text-slate-500'
+                            }`}
+                          />
+                          <span>KRILLION: {settings.krillionEnabled ? 'ON' : 'OFF'}</span>
+                        </button>
+                      </SettingTooltip>
+                      <span className="font-retro text-[12px] text-slate-400">
+                        {settings.krillionEnabled ? 'PUFFER PARTY ACTIVE' : 'TRIVIA BUFF/PENALTY'}
+                      </span>
+                    </div>
                   </div>
                 </div>
 

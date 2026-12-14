@@ -12,6 +12,8 @@ import {
   CrownTagState,
   DEFAULT_ROOM_SETTINGS,
   GAME_MODES,
+  KrillionPlayerScore,
+  KrillionSyncState,
   NPC_DIMENSIONS,
   PLAYER_DIMENSIONS,
   PlayerCarCustomization,
@@ -73,6 +75,17 @@ import {
   computeCrownHoldPointsPerSec,
   evaluateCrownSteal,
 } from './src/game/modes';
+import {
+  KRILLION_COOLDOWN_SEC,
+  KRILLION_FIRST_DELAY_SEC,
+  KRILLION_NO_POP_BONUS,
+  KRILLION_ROUND_DURATION_SEC,
+  KRILLION_ROUND_HEARTS,
+  evaluateKrillionOutcomes,
+  getKrillionQuestionById,
+  pickKrillionQuestion,
+  verifyKrillionAnswer,
+} from './src/game/krillion';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -178,6 +191,9 @@ interface RoomState {
   crewScore: number;
   crewCombo: number;
   lastCrewCrashBy: string;
+  krillionState?: KrillionSyncState | null;
+  krillionNextAtSec: number;
+  krillionRoundCounter: number;
   createdAt: number;
 }
 
@@ -390,6 +406,8 @@ function sanitizeSettings(partial: Partial<RoomSettings>, base: RoomSettings): R
       typeof partial.maxHearts === 'number'
         ? clampMaxHearts(partial.maxHearts)
         : clampMaxHearts(base.maxHearts ?? 3),
+    krillionEnabled:
+      typeof partial.krillionEnabled === 'boolean' ? partial.krillionEnabled : Boolean(base.krillionEnabled),
     pvpCaughtMode:
       partial.pvpCaughtMode === 'spectate' || partial.pvpCaughtMode === 'turn_cop'
         ? partial.pvpCaughtMode
@@ -472,6 +490,9 @@ function createRoom(
     crewScore: 0,
     crewCombo: 1.0,
     lastCrewCrashBy: '',
+    krillionState: null,
+    krillionNextAtSec: KRILLION_FIRST_DELAY_SEC,
+    krillionRoundCounter: 0,
     createdAt: Date.now(),
   };
   rooms.set(code, room);
@@ -986,6 +1007,79 @@ setInterval(() => {
       room.countdownRemainingSec = Math.max(0, room.countdownRemainingSec - dt);
     }
     const isStartHold = room.phase === 'racing' && room.countdownRemainingSec > 0;
+
+    // 0A. Periodic Krillion Puffer Party Trivia Rounds (when krillionEnabled modifier is ON)
+    if (room.phase === 'racing' && !isStartHold && room.settings.krillionEnabled && hasHumans) {
+      if (room.krillionState?.active) {
+        room.krillionState.remainingSec = Math.max(0, room.krillionState.remainingSec - dt);
+        // Ensure any newly joined human appears in round scores
+        for (const h of humans) {
+          if (!room.krillionState.scores.some((s) => s.id === h.id)) {
+            room.krillionState.scores.push({
+              id: h.id,
+              name: h.name,
+              score: 0,
+              heartsLeft: KRILLION_ROUND_HEARTS,
+              answerCount: 0,
+            });
+          }
+        }
+        if (room.krillionState.remainingSec <= 0) {
+          for (const sc of room.krillionState.scores) {
+            if (sc.score > 0 && sc.heartsLeft >= KRILLION_ROUND_HEARTS) {
+              sc.score += KRILLION_NO_POP_BONUS;
+            }
+          }
+          const summary = evaluateKrillionOutcomes(room.krillionState.scores, humans.length > 1);
+          room.krillionState.active = false;
+          room.krillionState.lastResultSummary = {
+            roundNumber: room.krillionState.roundNumber,
+            ...summary,
+          };
+          room.krillionNextAtSec = KRILLION_COOLDOWN_SEC;
+          for (const [cid, sock] of room.clients.entries()) {
+            if (sock.readyState === WebSocket.OPEN) {
+              sock.send(
+                JSON.stringify({
+                  type: 'krillion:outcome',
+                  roundNumber: room.krillionState.roundNumber,
+                  outcome: summary.outcomesById[cid] ?? 'none',
+                  winnerName: summary.winnerName,
+                  winnerScore: summary.winnerScore,
+                })
+              );
+            }
+          }
+        }
+      } else {
+        room.krillionNextAtSec -= dt;
+        if (room.krillionNextAtSec <= 0) {
+          room.krillionRoundCounter += 1;
+          const q = pickKrillionQuestion(room.krillionRoundCounter, Math.random);
+          const initialScores: KrillionPlayerScore[] = humans.map((h) => ({
+            id: h.id,
+            name: h.name,
+            score: 0,
+            heartsLeft: KRILLION_ROUND_HEARTS,
+            answerCount: 0,
+          }));
+          room.krillionState = {
+            active: true,
+            roundNumber: room.krillionRoundCounter,
+            questionId: q.id,
+            prompt: q.prompt,
+            source: q.source,
+            remainingSec: KRILLION_ROUND_DURATION_SEC,
+            totalSec: KRILLION_ROUND_DURATION_SEC,
+            usedAnswers: [],
+            scores: initialScores,
+            lastResultSummary: room.krillionState?.lastResultSummary,
+          };
+        }
+      }
+    } else if (!room.settings.krillionEnabled && room.krillionState) {
+      room.krillionState = null;
+    }
 
     // 0B. Dynamic Wanted Heat (1★ <-> 5★ up & down) + World-Z Helicopter + Shoulder Ambush Cops!
     const copDiffId: AiCopDifficulty = room.settings.aiCopDifficulty ?? 'street';
@@ -1865,6 +1959,7 @@ setInterval(() => {
                 steals: room.crownSteals,
               } satisfies CrownTagState)
             : undefined,
+        krillionState: room.krillionState ?? null,
         serverTime: now,
         traffic: room.phase === 'racing' ? serializeTrafficPackets(room.traffic) : [],
         racers: Array.from(room.racers.values()).map((r) => serializeRacer(r, room, now, false)),
@@ -3118,6 +3213,9 @@ async function startServer() {
         }
 
         const now = Date.now();
+        currentRoom.krillionState = null;
+        currentRoom.krillionNextAtSec = KRILLION_FIRST_DELAY_SEC;
+        currentRoom.krillionRoundCounter = 0;
         broadcastRoom(currentRoom, {
           type: 'room:launch',
           roomCode: currentRoom.code,
@@ -3129,6 +3227,81 @@ async function startServer() {
           racers: Array.from(currentRoom.racers.values()).map((r) => serializeRacer(r, currentRoom!, now, true)),
           serverTime: now,
         });
+        return;
+      }
+
+      if (msg.type === 'krillion:answer') {
+        const kr = currentRoom.krillionState;
+        if (!kr || !kr.active || currentRoom.phase !== 'racing') return;
+        const q = getKrillionQuestionById(kr.questionId);
+        if (!q) return;
+        let playerScore = kr.scores.find((s) => s.id === clientId);
+        if (!playerScore) {
+          playerScore = {
+            id: clientId,
+            name: racer.name,
+            score: 0,
+            heartsLeft: KRILLION_ROUND_HEARTS,
+            answerCount: 0,
+          };
+          kr.scores.push(playerScore);
+        }
+        if (playerScore.heartsLeft <= 0) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'krillion:feedback', ok: false, message: 'OUT OF HEARTS THIS ROUND!' }));
+          }
+          return;
+        }
+        const rawAnswer = typeof msg.answer === 'string' ? msg.answer : '';
+        const res = verifyKrillionAnswer(rawAnswer, q, q.lookupIndex);
+        if (res.valid && res.canonicalKey) {
+          if (kr.usedAnswers.includes(res.canonicalKey)) {
+            playerScore.heartsLeft = Math.max(0, playerScore.heartsLeft - 1);
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  type: 'krillion:feedback',
+                  ok: false,
+                  message: `ALREADY CLAIMED: ${res.matched} (-1 ♥)`,
+                })
+              );
+            }
+            return;
+          }
+          kr.usedAnswers.push(res.canonicalKey);
+          const pts = res.points ?? 100;
+          playerScore.score += pts;
+          playerScore.answerCount += 1;
+          playerScore.bestMatch = res.matched;
+          playerScore.bestTier = res.tier;
+          const feedbackMsg = res.autocorrected
+            ? `Accepted: ${res.matched} (corrected from "${res.typed}")`
+            : `Accepted: ${res.matched}`;
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: 'krillion:feedback',
+                ok: true,
+                message: feedbackMsg,
+                tier: res.tier,
+                points: pts,
+              })
+            );
+          }
+        } else {
+          playerScore.heartsLeft = Math.max(0, playerScore.heartsLeft - 1);
+          const reasonMsg =
+            res.reason === 'ambiguous_typo'
+              ? 'Ambiguous typo — be more specific! (-1 ♥)'
+              : res.reason === 'exact_required'
+                ? 'Exact spelling required on this prompt! (-1 ♥)'
+                : res.reason === 'too_short_for_autocorrect'
+                  ? 'Too short for autocorrect — exact spelling needed! (-1 ♥)'
+                  : 'Not recognized! (-1 ♥)';
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'krillion:feedback', ok: false, message: reasonMsg }));
+          }
+        }
         return;
       }
 

@@ -193,6 +193,7 @@ export interface RoomSettings {
   constructionZonesEnabled?: boolean;
   heartsEnabled?: boolean;
   maxHearts?: number; // 1..10 hearts on normal runs only
+  krillionEnabled?: boolean;
   pvpCaughtMode?: PvpCaughtMode;
   aiCopHeatMode?: AiCopHeatMode;
   trafficSeed: number;
@@ -223,6 +224,7 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   constructionZonesEnabled: true,
   heartsEnabled: false,
   maxHearts: 3,
+  krillionEnabled: false,
   pvpCaughtMode: 'turn_cop',
   aiCopHeatMode: 'escalating',
   trafficSeed: 1337,
@@ -1068,6 +1070,37 @@ export interface LeaderboardEntry {
   zMeters?: number;
 }
 
+export type KrillionTier = 'surface' | 'reef' | 'twilight' | 'midnight' | 'abyssal' | 'krillion';
+export type KrillionOutcome = 'buff_major' | 'buff_minor' | 'penalty' | 'none';
+
+export interface KrillionPlayerScore {
+  id: string;
+  name: string;
+  score: number;
+  heartsLeft: number;
+  bestMatch?: string;
+  bestTier?: KrillionTier;
+  answerCount: number;
+}
+
+export interface KrillionSyncState {
+  active: boolean;
+  roundNumber: number;
+  questionId: string;
+  prompt: string;
+  source: 'category' | 'lexical';
+  remainingSec: number;
+  totalSec: number;
+  usedAnswers: string[];
+  scores: KrillionPlayerScore[];
+  lastResultSummary?: {
+    roundNumber: number;
+    winnerName: string;
+    winnerScore: number;
+    outcomesById: Record<string, KrillionOutcome>;
+  };
+}
+
 export interface HudSnapshot {
   speedKmh: number;
   rpm: number;
@@ -1159,6 +1192,9 @@ export interface HudSnapshot {
   weather: WeatherPreset;
   density: TrafficDensity;
   elapsedSeconds: number;
+  krillionState?: KrillionSyncState | null;
+  krillionBuffSec?: number;
+  krillionPenaltySec?: number;
 }
 
 export interface RunSummary {

@@ -79,6 +79,14 @@ import {
   isHeartsEligibleMode,
   resolveJctForkBranch,
 } from './modes';
+import {
+  KRILLION_QUESTIONS,
+  buildLookupIndex,
+  computeKrillionAutopilotInput,
+  damerauLevenshtein,
+  evaluateKrillionOutcomes,
+  verifyKrillionAnswer,
+} from './krillion';
 import { SCORING_CONSTANTS, createInitialScoringState, evaluateTrafficScoring } from './scoring';
 import { computeCarPerformance, createDefaultTuning } from './tuning';
 import {
@@ -3681,6 +3689,90 @@ test('chain-reaction braking stops cars behind stopped NPCs and anti-grief unblo
     });
   }
   assert.ok(car1.speedKmh > 25, `Anti-grief should let cars resume driving past a 6s parked player (got ${car1.speedKmh.toFixed(1)} km/h)`);
+});
+
+test('Krillion Damerau-Levenshtein verifier enforces all 4 autocorrect guardrails and Puffer Party outcomes', () => {
+  const instruments = KRILLION_QUESTIONS.find((q) => q.id === 'instruments')!;
+  assert.ok(instruments, 'Instruments question must exist');
+
+  // 1) Adjacent transposition within 5..7 char budget -> autocorrected
+  assert.equal(damerauLevenshtein('giutar', 'guitar'), 1);
+  const guitarRes = verifyKrillionAnswer('giutar', instruments, instruments.lookupIndex);
+  assert.equal(guitarRes.valid, true);
+  assert.equal(guitarRes.autocorrected, true);
+  assert.equal(guitarRes.matched, 'Guitar');
+  assert.equal(guitarRes.edits, 1);
+
+  // 2) Long word (8+ chars) allows up to 2 edits
+  const hurdyRes = verifyKrillionAnswer('hurdy gurdi', instruments, instruments.lookupIndex);
+  assert.equal(hurdyRes.valid, true);
+  assert.equal(hurdyRes.autocorrected, true);
+  assert.equal(hurdyRes.matched, 'Hurdy-Gurdy');
+
+  // 3) Short word (<=4 chars) requires exact match (catt -> rejected)
+  const animals = KRILLION_QUESTIONS.find((q) => q.id === 'animals')!;
+  const cattRes = verifyKrillionAnswer('catt', animals, animals.lookupIndex);
+  assert.equal(cattRes.valid, false);
+  assert.equal(cattRes.reason, 'too_short_for_autocorrect');
+
+  // 4) First-letter lock under 8 chars (beear -> pear rejected)
+  const fruits = KRILLION_QUESTIONS.find((q) => q.id === 'fruits')!;
+  const beearRes = verifyKrillionAnswer('beear', fruits, fruits.lookupIndex);
+  assert.equal(beearRes.valid, false);
+
+  // 5) Ambiguity rejection when two different canonical answers tie at edit distance 1
+  const ambigQ = {
+    id: 'ambig_test',
+    prompt: 'TEST',
+    source: 'category' as const,
+    answers: {
+      mango: { display: 'Mango', tier: 'surface' as const, rarity: 10 },
+      mamey: { display: 'Mamey', tier: 'abyssal' as const, rarity: 90 },
+    },
+  };
+  const ambigIdx = buildLookupIndex(ambigQ);
+  const ambigRes = verifyKrillionAnswer('mamgo', ambigQ, ambigIdx);
+  // mamgo -> mango (1 sub), mamey (2 subs); test actual 1-edit tie: "manga" vs "mange" -> "mango" (1) & "mange" (1)
+  const tieQ = {
+    id: 'tie_test',
+    prompt: 'TEST',
+    source: 'category' as const,
+    answers: {
+      mango: { display: 'Mango', tier: 'surface' as const, rarity: 10 },
+      mange: { display: 'Mange', tier: 'abyssal' as const, rarity: 90 },
+    },
+  };
+  const tieRes = verifyKrillionAnswer('mangx', tieQ, buildLookupIndex(tieQ));
+  assert.equal(tieRes.valid, false);
+  assert.equal(tieRes.reason, 'ambiguous_typo');
+  assert.ok(ambigRes);
+
+  // 6) Lexical prompt disables autocorrect completely (quatar -> qatar rejected)
+  const qNoU = KRILLION_QUESTIONS.find((q) => q.id === 'q_without_u')!;
+  assert.equal(qNoU.source, 'lexical');
+  const quatarRes = verifyKrillionAnswer('quatar', qNoU, qNoU.lookupIndex);
+  assert.equal(quatarRes.valid, false);
+  assert.equal(quatarRes.reason, 'exact_required');
+  const qatarExact = verifyKrillionAnswer('qatar', qNoU, qNoU.lookupIndex);
+  assert.equal(qatarExact.valid, true);
+  assert.equal(qatarExact.autocorrected, false);
+
+  // 7) Outcome evaluator & safe autopilot cruise
+  const out = evaluateKrillionOutcomes(
+    [
+      { id: 'p1', name: 'A', score: 690, heartsLeft: 3, answerCount: 2 },
+      { id: 'p2', name: 'B', score: 0, heartsLeft: 0, answerCount: 0 },
+    ],
+    true
+  );
+  assert.equal(out.outcomesById.p1, 'buff_major');
+  assert.equal(out.outcomesById.p2, 'penalty');
+
+  const autoPlayer = createInitialPlayerState();
+  autoPlayer.speedKmh = 210;
+  const autoInput = computeKrillionAutopilotInput(autoPlayer, [], 'shuto_c1');
+  assert.equal(autoInput.brake, true, 'Autopilot should gently slow fast cars down to safe cruise');
+  assert.equal(autoInput.boost, false, 'Autopilot must never boost');
 });
 
 
