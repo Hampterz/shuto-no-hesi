@@ -3118,7 +3118,7 @@ export class ShutoScene {
           entry.smoothZ += (entry.smoothSpeedKmh / 3.6) * clampedDt;
         }
 
-        const maxPredAge = remoteRole === 'cop' ? 0.05 : r.isBot ? 0.12 : 0.085;
+        const maxPredAge = remoteRole === 'cop' ? 0.16 : r.isBot ? 0.25 : 1.5;
         const packetAge = Math.min(maxPredAge, Math.max(0, state.elapsedSec - entry.lastPacketSec));
         const predictedServerZ = r.z + (r.speedKmh / 3.6) * packetAge;
         const zDiff = predictedServerZ - entry.smoothZ;

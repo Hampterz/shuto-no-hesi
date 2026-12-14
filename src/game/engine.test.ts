@@ -895,6 +895,19 @@ test('reconcileSyncedTraffic extrapolates 20Hz packets smoothly across 60Hz fram
     afterNextZ >= prevZ - 0.001 && afterNextZ < prevZ + 1.5,
     `New server packet must never pull NPC backward or jump violently (prev=${prevZ.toFixed(3)}, after=${afterNextZ.toFixed(3)})`
   );
+
+  // Simulate a 0.8s slow-Wi-Fi packet stall: NPC must keep advancing smoothly forward instead of freezing/snapping
+  let stallZ = afterNextZ;
+  for (let f = 1; f <= 48; f++) {
+    const age = f / 60;
+    reconcileSyncedTraffic(traffic, [nextPacket], 1 / 60, age);
+    const curZ = traffic.npcs[0].z;
+    assert.ok(
+      curZ > stallZ + 0.15 && curZ < stallZ + 1.5,
+      `Slow-WiFi stall frame ${f}: NPC must keep driving smoothly (stallZ=${stallZ.toFixed(3)}, curZ=${curZ.toFixed(3)})`
+    );
+    stallZ = curZ;
+  }
 });
 
 test('straight-line driving keeps zero yaw, zero lateral drift, and zero roll bias', () => {

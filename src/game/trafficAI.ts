@@ -1982,7 +1982,8 @@ export function reconcileSyncedTraffic(
   mapId: MapId = 'shuto_c1'
 ): void {
   const clampedDt = Math.min(Math.max(dt, 0), 0.05);
-  const clampedAge = Math.min(0.14, Math.max(0, packetAgeSec));
+  const clampedAge = Math.min(2.5, Math.max(0, packetAgeSec));
+  const snapThresholdZ = clampedAge > 0.25 ? 95 : 55;
   const existingMap = new Map<number, NpcVehicle>();
   for (let i = 0; i < traffic.npcs.length; i++) {
     existingMap.set(traffic.npcs[i].id, traffic.npcs[i]);
@@ -2062,7 +2063,7 @@ export function reconcileSyncedTraffic(
         const predZ = prev.z + dirSign * prev.speedKmh * HIGHWAY_CONFIG.KMH_TO_MPS * clampedDt;
         const zErr = extrapolatedZ - predZ;
 
-        if (Math.abs(zErr) > 48) {
+        if (Math.abs(zErr) > snapThresholdZ) {
           prev.z = extrapolatedZ;
           prev.x = p.x;
           prev.yaw = p.yaw;

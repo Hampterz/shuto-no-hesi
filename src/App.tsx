@@ -57,6 +57,7 @@ import {
   preloadGlbCarModel,
   resolveGlbKeyForCar,
   setProtectedGlbKeys,
+  startBackgroundGlbDeviceCache,
 } from './game/glbCarLoader';
 import { SoundEngine } from './game/soundEngine';
 import {
@@ -1732,6 +1733,7 @@ export default function App() {
       graphicsRef.current.resolution
     );
     sceneRef.current = scene;
+    startBackgroundGlbDeviceCache(() => phaseRef.current !== 'playing');
 
     const mp = new MultiplayerClient({
       onConnectionChange: (connected) => {
@@ -2627,11 +2629,11 @@ export default function App() {
               krillionBuffSecRef.current > 0 ? 1.16 : krillionPenaltySecRef.current > 0 ? 0.82 : 1.0,
           });
 
-          // Use server-authoritative shared traffic when connected on Wi-Fi, else local Traffic 2.0
+          // Use server-authoritative shared traffic when connected on Wi-Fi (with 6.5s slow-Wi-Fi dead-reckoning buffer)
           const hasFreshServerTraffic =
             wsConnectedRef.current &&
             syncedTrafficRef.current.length > 0 &&
-            now - lastSyncedTrafficAtRef.current < 2600;
+            now - lastSyncedTrafficAtRef.current < 6500;
 
           let yieldedNpcs: typeof traffic.npcs = [];
           if (hasFreshServerTraffic) {

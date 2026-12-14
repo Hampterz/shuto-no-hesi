@@ -887,14 +887,176 @@ function splitMergedTiresIntoFourCorners(
   return out;
 }
 
-async function fetchAndParseGlb(url: string): Promise<{
-  gltf: GLTF;
-  ae86DiffuseTexture: THREE.Texture | null;
-  rx7EmissiveColors: Map<string, [number, number, number]>;
-}> {
-  const res = await fetch(url, {
+const GLB_IDB_NAME = 'shuto_glb_models_v1';
+const GLB_IDB_STORE = 'models';
+const GLB_CACHE_STORAGE_NAME = 'shuto-glb-models-v1';
+
+let manifestPromise: Promise<Record<string, string>> | null = null;
+let idbPromise: Promise<IDBDatabase | null> | null = null;
+
+function getModelManifest(): Promise<Record<string, string>> {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') {
+    return Promise.resolve({});
+  }
+  if (!manifestPromise) {
+    manifestPromise = fetch('/api/model-manifest', {
+      credentials: 'same-origin',
+      cache: 'no-store',
+    })
+      .then(async (res) => {
+        if (!res.ok) return {};
+        const data = (await res.json()) as { models?: Record<string, string> };
+        return data && typeof data.models === 'object' && data.models ? data.models : {};
+      })
+      .catch(() => ({}));
+  }
+  return manifestPromise;
+}
+
+function openGlbIdb(): Promise<IDBDatabase | null> {
+  if (typeof window === 'undefined' || typeof indexedDB === 'undefined') {
+    return Promise.resolve(null);
+  }
+  if (!idbPromise) {
+    idbPromise = new Promise((resolve) => {
+      try {
+        const req = indexedDB.open(GLB_IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(GLB_IDB_STORE)) {
+            db.createObjectStore(GLB_IDB_STORE, { keyPath: 'url' });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  return idbPromise;
+}
+
+interface StoredGlbRecord {
+  url: string;
+  version: string;
+  buffer: ArrayBuffer;
+  updatedAt: number;
+}
+
+async function readGlbFromDeviceStorage(
+  url: string,
+  expectedVersion: string
+): Promise<ArrayBuffer | null> {
+  const db = await openGlbIdb();
+  if (db) {
+    const rec = await new Promise<StoredGlbRecord | null>((resolve) => {
+      try {
+        const tx = db.transaction(GLB_IDB_STORE, 'readonly');
+        const store = tx.objectStore(GLB_IDB_STORE);
+        const getReq = store.get(url);
+        getReq.onsuccess = () => resolve((getReq.result as StoredGlbRecord | undefined) ?? null);
+        getReq.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    if (rec && rec.buffer instanceof ArrayBuffer) {
+      if (!expectedVersion || rec.version === expectedVersion) {
+        return rec.buffer;
+      }
+    }
+  }
+
+  if (typeof caches !== 'undefined') {
+    try {
+      const cache = await caches.open(GLB_CACHE_STORAGE_NAME);
+      const cachedRes = await cache.match(url);
+      if (cachedRes) {
+        const cachedVer = cachedRes.headers.get('X-Shuto-Model-Version') ?? '';
+        if (!expectedVersion || cachedVer === expectedVersion) {
+          return await cachedRes.arrayBuffer();
+        }
+      }
+    } catch {
+      // Ignore CacheStorage failures on insecure/restricted contexts
+    }
+  }
+  return null;
+}
+
+async function writeGlbToDeviceStorage(
+  url: string,
+  version: string,
+  buffer: ArrayBuffer
+): Promise<void> {
+  const db = await openGlbIdb();
+  if (db) {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(GLB_IDB_STORE, 'readwrite');
+        const store = tx.objectStore(GLB_IDB_STORE);
+        store.put({
+          url,
+          version,
+          buffer: buffer.slice(0),
+          updatedAt: Date.now(),
+        } satisfies StoredGlbRecord);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  if (typeof caches !== 'undefined') {
+    try {
+      const cache = await caches.open(GLB_CACHE_STORAGE_NAME);
+      await cache.put(
+        url,
+        new Response(buffer.slice(0), {
+          headers: {
+            'Content-Type': 'model/gltf-binary',
+            'X-Shuto-Model-Version': version,
+          },
+        })
+      );
+    } catch {
+      // Ignore CacheStorage quota/context errors
+    }
+  }
+}
+
+async function fetchGlbArrayBufferCached(url: string): Promise<ArrayBuffer> {
+  if (typeof window === 'undefined') {
+    const res = await fetch(url, { credentials: 'same-origin', cache: 'default' });
+    if (!res.ok) {
+      const cType = res.headers.get('content-type') || 'unknown';
+      throw new Error(`Failed to fetch ${url}: HTTP ${res.status} (${cType})`);
+    }
+    const buf = await res.arrayBuffer();
+    validateGlbBuffer(buf);
+    return buf;
+  }
+
+  const manifest = await getModelManifest();
+  const expectedVersion = manifest[url] ?? '';
+
+  try {
+    const cachedBuf = await readGlbFromDeviceStorage(url, expectedVersion);
+    if (cachedBuf) {
+      validateGlbBuffer(cachedBuf);
+      return cachedBuf;
+    }
+  } catch {
+    // Corrupted cached entry -> fall through and re-download fresh copy
+  }
+
+  const fetchUrl = expectedVersion ? `${url}?v=${encodeURIComponent(expectedVersion)}` : url;
+  const res = await fetch(fetchUrl, {
     credentials: 'same-origin',
-    cache: 'default',
+    cache: expectedVersion ? 'no-store' : 'default',
   });
   if (!res.ok) {
     const cType = res.headers.get('content-type') || 'unknown';
@@ -902,6 +1064,40 @@ async function fetchAndParseGlb(url: string): Promise<{
   }
   const arrayBuffer = await res.arrayBuffer();
   validateGlbBuffer(arrayBuffer);
+  void writeGlbToDeviceStorage(url, expectedVersion || 'v1', arrayBuffer);
+  return arrayBuffer;
+}
+
+let prewarmStarted = false;
+/**
+ * Quietly caches all 11 GLB models into device IndexedDB/CacheStorage one-by-one while on menus,
+ * pausing immediately whenever the player enters a live race so slow Wi-Fi gameplay never stalls.
+ */
+export function startBackgroundGlbDeviceCache(canContinue: () => boolean): void {
+  if (prewarmStarted || typeof window === 'undefined') return;
+  prewarmStarted = true;
+  const uniqueUrls = Array.from(new Set(Object.values(GLB_MODEL_SPECS).map((s) => s.url)));
+  (async () => {
+    for (const url of uniqueUrls) {
+      while (!canContinue()) {
+        await new Promise((r) => window.setTimeout(r, 1500));
+      }
+      try {
+        await fetchGlbArrayBufferCached(url);
+      } catch {
+        // Skip failed prewarm silently
+      }
+      await new Promise((r) => window.setTimeout(r, 250));
+    }
+  })();
+}
+
+async function fetchAndParseGlb(url: string): Promise<{
+  gltf: GLTF;
+  ae86DiffuseTexture: THREE.Texture | null;
+  rx7EmissiveColors: Map<string, [number, number, number]>;
+}> {
+  const arrayBuffer = await fetchGlbArrayBufferCached(url);
 
   const chunks = parseGlbHeaderChunks(arrayBuffer);
   let ae86DiffuseTexture: THREE.Texture | null = null;

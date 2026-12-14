@@ -201,6 +201,7 @@ interface RoomState {
   krillionShrimp?: KrillionShrimpPickup | null;
   krillionNextAtSec: number;
   krillionRoundCounter: number;
+  trafficBroadcastTick?: number;
   createdAt: number;
 }
 
@@ -870,7 +871,17 @@ function reconcileRoomBotsAndRoles(
 }
 
 function serializeTrafficPackets(traffic: TrafficManagerState): SyncedNpcPacket[] {
-  return traffic.npcs.map((n) => ({
+  return serializeTrafficPacketsList(traffic.npcs);
+}
+
+function serializeTrafficPacketsForZ(traffic: TrafficManagerState, viewerZ: number): SyncedNpcPacket[] {
+  const minZ = viewerZ - 200;
+  const maxZ = viewerZ + 650;
+  return serializeTrafficPacketsList(traffic.npcs.filter((n) => n.z >= minZ && n.z <= maxZ));
+}
+
+function serializeTrafficPacketsList(npcs: TrafficManagerState['npcs']): SyncedNpcPacket[] {
+  return npcs.map((n) => ({
     id: n.id,
     type: n.type,
     specSeed: n.spec.seed,
@@ -2048,7 +2059,9 @@ setInterval(() => {
     // 6. Broadcast full synchronized room state + shared traffic at 20Hz
     if (room.clients.size > 0) {
       const copRecord = room.pvpCopId ? room.racers.get(room.pvpCopId) : undefined;
-      broadcastRoom(room, {
+      room.trafficBroadcastTick = (room.trafficBroadcastTick ?? 0) + 1;
+      const includeTraffic = room.phase === 'racing' && room.trafficBroadcastTick % 2 === 0;
+      const baseStatePayload = {
         type: 'room:state',
         roomCode: room.code,
         hostId: room.hostId,
@@ -2086,9 +2099,29 @@ setInterval(() => {
         krillionState: room.krillionState ?? null,
         krillionShrimp: room.krillionShrimp ?? null,
         serverTime: now,
-        traffic: room.phase === 'racing' ? serializeTrafficPackets(room.traffic) : [],
         racers: Array.from(room.racers.values()).map((r) => serializeRacer(r, room, now, false)),
-      });
+      };
+
+      if (!includeTraffic) {
+        const str = JSON.stringify(baseStatePayload);
+        for (const ws of room.clients.values()) {
+          if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= 96_000) {
+            ws.send(str);
+          }
+        }
+      } else {
+        for (const [cid, ws] of room.clients.entries()) {
+          if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > 96_000) continue;
+          const viewerRacer = room.racers.get(cid);
+          const viewerZ = viewerRacer ? viewerRacer.z : 0;
+          ws.send(
+            JSON.stringify({
+              ...baseStatePayload,
+              traffic: serializeTrafficPacketsForZ(room.traffic, viewerZ),
+            })
+          );
+        }
+      }
     }
   }
 }, TICK_MS);
@@ -2490,6 +2523,37 @@ async function startServer() {
     }
     return '';
   };
+
+  const buildModelManifest = (): Record<string, string> => {
+    const manifest: Record<string, string> = {};
+    const candidateDirs = [
+      path.resolve(__dirname, 'public', 'models'),
+      path.resolve(__dirname, 'dist', 'models'),
+    ];
+    for (const dir of candidateDirs) {
+      if (!fs.existsSync(dir)) continue;
+      for (const file of fs.readdirSync(dir)) {
+        if (!file.toLowerCase().endsWith('.glb')) continue;
+        const full = path.join(dir, file);
+        try {
+          const st = fs.statSync(full);
+          const urlKey = `/models/${file}`;
+          if (!(urlKey in manifest)) {
+            manifest[urlKey] = `${st.size}-${Math.round(st.mtimeMs)}`;
+          }
+        } catch {
+          // Ignore unreadable file
+        }
+      }
+    }
+    return manifest;
+  };
+  const MODEL_MANIFEST = buildModelManifest();
+
+  app.get('/api/model-manifest', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({ models: MODEL_MANIFEST });
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -3712,6 +3776,8 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
+    app.use('/models', express.static(path.join(distPath, 'models'), { maxAge: '7d', etag: true }));
+    app.use('/draco', express.static(path.join(distPath, 'draco'), { maxAge: '30d', etag: true }));
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
