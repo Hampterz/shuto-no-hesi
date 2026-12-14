@@ -59,6 +59,7 @@ import {
 } from './game/glbCarLoader';
 import { SoundEngine } from './game/soundEngine';
 import {
+  TrafficObstacle,
   createTrafficState,
   reconcileSyncedTraffic,
   seedInitialTraffic,
@@ -2140,6 +2141,7 @@ export default function App() {
             oncomingTraffic: activeSettings.oncomingTraffic,
             roadSplitsEnabled: activeSettings.roadSplitsEnabled,
             constructionZonesEnabled: activeSettings.constructionZonesEnabled,
+            playerObstacles: [{ x: player.x, z: player.z, speedKmh: player.speedKmh }],
           });
           resolveSolidCollisions(
             player,
@@ -2291,6 +2293,15 @@ export default function App() {
                 localSirenSources.push({ x: rr.x, z: rr.z });
               }
             }
+            const localObstacles: TrafficObstacle[] = [];
+            if (!player.passiveMode) {
+              localObstacles.push({ x: player.x, z: player.z, speedKmh: player.speedKmh });
+            }
+            for (const rr of remoteRacersRef.current) {
+              if (rr.id !== selfIdRef.current && !rr.passiveMode && !rr.inLobby) {
+                localObstacles.push({ x: rr.x, z: rr.z, speedKmh: rr.speedKmh });
+              }
+            }
             const trafficRes = stepTrafficAI(
               traffic,
               player.z,
@@ -2308,6 +2319,7 @@ export default function App() {
                 roadSplitsEnabled: activeSettings.roadSplitsEnabled,
                 constructionZonesEnabled: activeSettings.constructionZonesEnabled,
                 sirenSources: localSirenSources,
+                playerObstacles: localObstacles,
               }
             );
             yieldedNpcs = trafficRes.yieldedNpcs;

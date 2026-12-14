@@ -1298,6 +1298,15 @@ setInterval(() => {
       const sirenSources = Array.from(room.racers.values())
         .filter((r) => r.role === 'cop' && r.sirenOn && !r.inLobby && !r.passiveMode)
         .map((r) => ({ x: r.x, z: r.z }));
+      const playerObstacles = Array.from(room.racers.values())
+        .filter((r) => !r.inLobby && !r.passiveMode)
+        .map((r) => ({
+          x: r.x,
+          z: r.z,
+          speedKmh: r.speedKmh,
+          width: PLAYER_DIMENSIONS.width,
+          length: PLAYER_DIMENSIONS.length,
+        }));
 
       stepTrafficAI(
         room.traffic,
@@ -1317,6 +1326,7 @@ setInterval(() => {
           constructionZonesEnabled: room.settings.constructionZonesEnabled,
           highBeamSources,
           sirenSources,
+          playerObstacles,
           anchorMinZ: minHumanZ,
           anchorMaxZ: maxHumanZ,
           anchorZs: humanZs,

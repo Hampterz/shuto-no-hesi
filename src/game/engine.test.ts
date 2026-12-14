@@ -3556,6 +3556,75 @@ test('adaptive traffic with oncoming stays dense without huge dead gaps while pr
   assert.ok(worstMaxGap < 120, `Adaptive mode must avoid huge empty dead zones (worst gap=${worstMaxGap.toFixed(1)}m)`);
 });
 
+test('trailing NPC cars brake to 0 and never rear-end a stopped or crashed player', () => {
+  const rand = makeSeededRand(31337);
+  const traffic = createTrafficState();
+  // Boxed scenario: lanes 1 and 3 have stopped hazard vehicles beside the player so sedan CANNOT swerve
+  const blockerLeft = spawnNpcAt(traffic, 1, 244, 'box_truck', rand);
+  const blockerRight = spawnNpcAt(traffic, 3, 244, 'box_truck', rand);
+  blockerLeft.speedKmh = 0;
+  blockerLeft.baseSpeedKmh = 0;
+  blockerRight.speedKmh = 0;
+  blockerRight.baseSpeedKmh = 0;
+
+  const behindSedan = spawnNpcAt(traffic, 2, 205, 'sedan', rand);
+  behindSedan.speedKmh = 115;
+  behindSedan.baseSpeedKmh = 115;
+
+  const stoppedPlayer = {
+    x: laneToX(2),
+    z: 260,
+    speedKmh: 0,
+    width: PLAYER_DIMENSIONS.width,
+    length: PLAYER_DIMENSIONS.length,
+  };
+
+  for (let i = 0; i < 100; i++) {
+    blockerLeft.z = 244;
+    blockerLeft.speedKmh = 0;
+    blockerRight.z = 244;
+    blockerRight.speedKmh = 0;
+    stepTrafficAI(traffic, stoppedPlayer.z, 'normal', 1 / 20, rand, stoppedPlayer.speedKmh, stoppedPlayer.x, false, {
+      mapId: 'shuto_c1',
+      playerObstacles: [stoppedPlayer],
+    });
+    const dx = Math.abs(behindSedan.x - stoppedPlayer.x);
+    const dz = Math.abs(behindSedan.z - stoppedPlayer.z);
+    assert.ok(
+      !(dx < (NPC_DIMENSIONS.sedan.width + PLAYER_DIMENSIONS.width) * 0.5 && dz < (NPC_DIMENSIONS.sedan.length + PLAYER_DIMENSIONS.length) * 0.5),
+      `Trailing NPC must never overlap or rear-end stopped player (dx=${dx.toFixed(2)}, dz=${dz.toFixed(2)})`
+    );
+  }
+
+  const combinedHalfL = (NPC_DIMENSIONS.sedan.length + PLAYER_DIMENSIONS.length) * 0.5;
+  const bumperGap = stoppedPlayer.z - behindSedan.z - combinedHalfL;
+  assert.ok(bumperGap >= 0.8, `Trailing NPC must stop cleanly behind crashed player without rear-ending (gap=${bumperGap.toFixed(2)}m)`);
+  assert.ok(behindSedan.speedKmh <= 2, `Trailing NPC should come to a full stop behind stopped player (got ${behindSedan.speedKmh.toFixed(1)} km/h)`);
+  assert.equal(behindSedan.isBraking, true, 'Trailing NPC must illuminate brake lights when stopped behind player');
+
+  // Unboxed scenario: open adjacent lane allows trailing coupe to swerve or stop without ever colliding!
+  const swerveTraffic = createTrafficState();
+  const fastCoupe = spawnNpcAt(swerveTraffic, 2, 218, 'coupe', rand);
+  fastCoupe.speedKmh = 128;
+  fastCoupe.baseSpeedKmh = 128;
+  fastCoupe.laneChangeCooldown = 0;
+
+  for (let i = 0; i < 70; i++) {
+    stepTrafficAI(swerveTraffic, stoppedPlayer.z, 'normal', 1 / 20, rand, 0, stoppedPlayer.x, false, {
+      mapId: 'shuto_c1',
+      playerObstacles: [stoppedPlayer],
+    });
+    const dx = Math.abs(fastCoupe.x - stoppedPlayer.x);
+    const dz = Math.abs(fastCoupe.z - stoppedPlayer.z);
+    assert.ok(
+      !(dx < (NPC_DIMENSIONS.coupe.width + PLAYER_DIMENSIONS.width) * 0.5 && dz < (NPC_DIMENSIONS.coupe.length + PLAYER_DIMENSIONS.length) * 0.5),
+      `Unboxed trailing NPC must swerve or brake without hitting player (dx=${dx.toFixed(2)}, dz=${dz.toFixed(2)})`
+    );
+  }
+  const movedOrStopped = fastCoupe.targetLane !== 2 || fastCoupe.speedKmh < 5;
+  assert.equal(movedOrStopped, true, 'Unboxed trailing NPC should swerve to a clear lane or stop safely');
+});
+
 
 
 
