@@ -381,8 +381,23 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
         {/* Top Category Prompt Card */}
         <div className="relative z-10 px-5 pt-5 flex justify-center">
           <div className="w-full max-w-[840px] bg-[#0b1322]/94 border-2 border-[#2b4268] px-6 py-4 shadow-[0_6px_0_rgba(5,9,18,0.75)]">
-            <div className="font-pixel text-[11px] sm:text-[12px] text-rose-400 tracking-widest mb-1.5">
-              CATEGORY #{krillionState.roundNumber}
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <span className="font-pixel text-[11px] sm:text-[12px] text-rose-400 tracking-widest">
+                CATEGORY #{krillionState.questionNumber ?? 1}
+              </span>
+              {krillionState.questionRemainingSec !== undefined && (
+                <span
+                  className={`font-pixel text-[9px] sm:text-[10px] px-2 py-0.5 border tabular-nums ${
+                    krillionState.questionRemainingSec <= 0
+                      ? 'border-amber-400/80 bg-amber-950/70 text-amber-300 animate-pulse'
+                      : 'border-[#2f4b75] bg-[#080f1e]/80 text-cyan-200'
+                  }`}
+                >
+                  {krillionState.questionRemainingSec <= 0
+                    ? 'NEW QUESTION NEXT TURN!'
+                    : `QUESTION ${Math.ceil(krillionState.questionRemainingSec)}S`}
+                </span>
+              )}
             </div>
             <h3 className="font-pixel text-[22px] sm:text-[29px] text-white leading-snug tracking-wide">
               {krillionState.prompt}

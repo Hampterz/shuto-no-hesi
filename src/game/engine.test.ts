@@ -85,6 +85,7 @@ import {
   advanceKrillionTurn,
   buildLookupIndex,
   computeKrillionAutopilotInput,
+  computeKrillionQuestionDurationSec,
   computeKrillionRoundDurationSec,
   damerauLevenshtein,
   evaluateKrillionOutcomes,
@@ -3768,11 +3769,13 @@ test('Krillion Damerau-Levenshtein verifier enforces all 4 autocorrect guardrail
   assert.equal(qatarExact.valid, true);
   assert.equal(qatarExact.autocorrected, false);
 
-  // 7) Broad categories (100+ questions), scaled round duration & turn-by-turn Puffer Party helpers
+  // 7) Broad categories (100+ questions), 2-min scaled round & 30s per-question rotation
   assert.ok(KRILLION_QUESTIONS.length >= 100, `Expected >= 100 Krillion questions, got ${KRILLION_QUESTIONS.length}`);
-  assert.equal(computeKrillionRoundDurationSec(10), 60);
-  assert.equal(computeKrillionRoundDurationSec(15), 90);
-  assert.equal(computeKrillionRoundDurationSec(20), 120);
+  assert.equal(computeKrillionRoundDurationSec(10), 120);
+  assert.equal(computeKrillionRoundDurationSec(15), 180);
+  assert.equal(computeKrillionRoundDurationSec(20), 240);
+  assert.equal(computeKrillionQuestionDurationSec(10), 30);
+  assert.equal(computeKrillionQuestionDurationSec(15), 45);
   const animalsQ = KRILLION_QUESTIONS.find((q) => q.id === 'animals')!;
   const monkeyRes = verifyKrillionAnswer('monkey', animalsQ, animalsQ.lookupIndex);
   assert.equal(monkeyRes.valid, true);
@@ -3815,6 +3818,36 @@ test('Krillion Damerau-Levenshtein verifier enforces all 4 autocorrect guardrail
   assert.equal(turnKr.turnIndex, 1);
   assert.equal(turnKr.scores[0].liveTyping, '');
   assert.equal(turnKr.scores[1].lastAnswer, undefined);
+
+  // When questionRemainingSec <= 0 and a turn finishes, advanceKrillionTurn rotates to a new question
+  const rotKr = {
+    active: true,
+    roundNumber: 1,
+    questionNumber: 1,
+    questionId: 'animals',
+    prompt: animalsQ.prompt,
+    source: animalsQ.source,
+    questionRemainingSec: 0,
+    questionTotalSec: 30,
+    usedQuestionIds: ['animals'],
+    remainingSec: 90,
+    totalSec: 120,
+    turnPlayerId: 'p1',
+    turnRemainingSec: KRILLION_TURN_DURATION_SEC,
+    turnTotalSec: KRILLION_TURN_DURATION_SEC,
+    turnIndex: 0,
+    usedAnswers: ['dog', 'cat'],
+    scores: [
+      { id: 'p1', name: 'A', score: 100, heartsLeft: 3, answerCount: 1, lastAnswer: 'Dog' },
+      { id: 'p2', name: 'B', score: 100, heartsLeft: 3, answerCount: 1, lastAnswer: 'Cat' },
+    ],
+  };
+  assert.equal(advanceKrillionTurn(rotKr), true);
+  assert.notEqual(rotKr.questionId, 'animals');
+  assert.equal(rotKr.questionNumber, 2);
+  assert.equal(rotKr.usedAnswers.length, 0);
+  assert.equal(rotKr.scores[0].lastAnswer, undefined);
+  assert.equal(rotKr.scores[1].lastAnswer, undefined);
 
   // 8) Outcome evaluator & safe autopilot cruise
   const out = evaluateKrillionOutcomes(

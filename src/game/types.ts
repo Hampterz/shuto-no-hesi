@@ -1102,9 +1102,13 @@ export interface KrillionShrimpPickup {
 export interface KrillionSyncState {
   active: boolean;
   roundNumber: number;
+  questionNumber?: number;
   questionId: string;
   prompt: string;
   source: 'category' | 'lexical';
+  questionRemainingSec?: number;
+  questionTotalSec?: number;
+  usedQuestionIds?: string[];
   turnPlayerId: string;
   turnRemainingSec: number;
   turnTotalSec: number;

@@ -71,11 +71,13 @@ import {
   KRILLION_COOLDOWN_SEC,
   KRILLION_FIRST_DELAY_SEC,
   KRILLION_NO_POP_BONUS,
+  KRILLION_QUESTION_DURATION_SEC,
   KRILLION_ROUND_DURATION_SEC,
   KRILLION_ROUND_HEARTS,
   KRILLION_TURN_DURATION_SEC,
   advanceKrillionTurn,
   computeKrillionAutopilotInput,
+  computeKrillionQuestionDurationSec,
   computeKrillionRoundDurationSec,
   evaluateKrillionOutcomes,
   getKrillionQuestionById,
@@ -1876,6 +1878,8 @@ export default function App() {
           s.activeBannerSub = 'OVERDRIVE + FULL NOS + 2,500 PTS';
           s.bannerTimer = 3.2;
         } else if (info.outcome === 'buff_minor') {
+          krillionBuffSecRef.current = 4.5;
+          krillionPenaltySecRef.current = 0;
           p.nos = Math.min(p.maxNos * 1.3, p.nos + p.maxNos * 0.45);
           s.score += 1000;
           s.activeBannerTitle = 'PUFFER SURVIVED!';
@@ -2359,6 +2363,10 @@ export default function App() {
             if (kr && kr.active) {
               kr.remainingSec = Math.max(0, kr.remainingSec - dt);
               kr.turnRemainingSec = Math.max(0, kr.turnRemainingSec - dt);
+              kr.questionRemainingSec = Math.max(
+                0,
+                (kr.questionRemainingSec ?? KRILLION_QUESTION_DURATION_SEC) - dt
+              );
 
               const activeTurnScore = kr.scores.find((s) => s.id === kr.turnPlayerId);
               if (activeTurnScore?.isBot && kr.remainingSec > 0) {
@@ -2446,6 +2454,8 @@ export default function App() {
                   scoring.activeBannerSub = '+2,500 PTS & FULL NOS REFILL';
                   scoring.bannerTimer = 3.2;
                 } else if (myOut === 'buff_minor') {
+                  krillionBuffSecRef.current = 4.5;
+                  krillionPenaltySecRef.current = 0;
                   player.nos = Math.min(player.maxNos * 1.3, player.nos + player.maxNos * 0.45);
                   scoring.score += 1000;
                   scoring.activeBannerTitle = 'PUFFER SURVIVED!';
@@ -2475,6 +2485,7 @@ export default function App() {
                   Math.min(20, Math.round(activeSettings.krillionTurnSec ?? KRILLION_TURN_DURATION_SEC))
                 );
                 const roundSec = computeKrillionRoundDurationSec(turnSec);
+                const qSec = computeKrillionQuestionDurationSec(turnSec);
                 const startHearts = Math.max(
                   1,
                   Math.min(5, Math.round(activeSettings.krillionHearts ?? KRILLION_ROUND_HEARTS))
@@ -2483,9 +2494,13 @@ export default function App() {
                 const nextKr: KrillionSyncState = {
                   active: true,
                   roundNumber: krillionRoundNumRef.current,
+                  questionNumber: 1,
                   questionId: q.id,
                   prompt: q.prompt,
                   source: q.source,
+                  questionRemainingSec: qSec,
+                  questionTotalSec: qSec,
+                  usedQuestionIds: [q.id],
                   remainingSec: roundSec,
                   totalSec: roundSec,
                   turnPlayerId: selfKey,

@@ -80,10 +80,12 @@ import {
   KRILLION_COOLDOWN_SEC,
   KRILLION_FIRST_DELAY_SEC,
   KRILLION_NO_POP_BONUS,
+  KRILLION_QUESTION_DURATION_SEC,
   KRILLION_ROUND_DURATION_SEC,
   KRILLION_ROUND_HEARTS,
   KRILLION_TURN_DURATION_SEC,
   advanceKrillionTurn,
+  computeKrillionQuestionDurationSec,
   computeKrillionRoundDurationSec,
   evaluateKrillionOutcomes,
   getKrillionQuestionById,
@@ -1019,6 +1021,10 @@ setInterval(() => {
       if (room.krillionState?.active) {
         room.krillionState.remainingSec = Math.max(0, room.krillionState.remainingSec - dt);
         room.krillionState.turnRemainingSec = Math.max(0, room.krillionState.turnRemainingSec - dt);
+        room.krillionState.questionRemainingSec = Math.max(
+          0,
+          (room.krillionState.questionRemainingSec ?? KRILLION_QUESTION_DURATION_SEC) - dt
+        );
         const startHearts = Math.max(
           1,
           Math.min(5, Math.round(room.settings.krillionHearts ?? KRILLION_ROUND_HEARTS))
@@ -1096,6 +1102,7 @@ setInterval(() => {
             Math.min(20, Math.round(room.settings.krillionTurnSec ?? KRILLION_TURN_DURATION_SEC))
           );
           const roundSec = computeKrillionRoundDurationSec(turnSec);
+          const qSec = computeKrillionQuestionDurationSec(turnSec);
           const startHearts = Math.max(
             1,
             Math.min(5, Math.round(room.settings.krillionHearts ?? KRILLION_ROUND_HEARTS))
@@ -1111,9 +1118,13 @@ setInterval(() => {
           room.krillionState = {
             active: true,
             roundNumber: room.krillionRoundCounter,
+            questionNumber: 1,
             questionId: q.id,
             prompt: q.prompt,
             source: q.source,
+            questionRemainingSec: qSec,
+            questionTotalSec: qSec,
+            usedQuestionIds: [q.id],
             remainingSec: roundSec,
             totalSec: roundSec,
             turnPlayerId: initialScores[0]?.id ?? '',

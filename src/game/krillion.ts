@@ -14,16 +14,23 @@ import {
 } from './types';
 
 export const KRILLION_TURN_DURATION_SEC = 10;
-export const KRILLION_ROUND_DURATION_SEC = 60;
+export const KRILLION_ROUND_DURATION_SEC = 120;
+export const KRILLION_QUESTION_DURATION_SEC = 30;
 export const KRILLION_FIRST_DELAY_SEC = 24;
 export const KRILLION_COOLDOWN_SEC = 52;
 export const KRILLION_ROUND_HEARTS = 3;
 export const KRILLION_NO_POP_BONUS = 150;
 
-/** Scale total round duration dynamically with the per-player turn timer */
+/** Scale total round duration dynamically with the per-player turn timer (base 120s at 10s turn) */
 export function computeKrillionRoundDurationSec(turnSec: number): number {
   const clampedTurn = Math.max(5, Math.min(20, Math.round(turnSec)));
-  return Math.max(45, clampedTurn * 6);
+  return Math.max(90, clampedTurn * 12);
+}
+
+/** Scale per-question dedicated window with the per-player turn timer (base 30s at 10s turn) */
+export function computeKrillionQuestionDurationSec(turnSec: number): number {
+  const clampedTurn = Math.max(5, Math.min(20, Math.round(turnSec)));
+  return Math.max(24, clampedTurn * 3);
 }
 
 export const KRILLION_TIER_META: Record<
@@ -122,6 +129,15 @@ export const KRILLION_QUESTIONS: KrillionIndexedQuestion[] = KRILLION_RAW_QUESTI
   ...q,
   lookupIndex: buildLookupIndex(q),
 }));
+
+export function pickNextKrillionQuestion(
+  usedIds: string[] = [],
+  rand: () => number = Math.random
+): KrillionIndexedQuestion {
+  const unused = KRILLION_QUESTIONS.filter((q) => !usedIds.includes(q.id));
+  const pool = unused.length > 0 ? unused : KRILLION_QUESTIONS;
+  return pool[Math.floor(rand() * pool.length)];
+}
 
 export function getKrillionQuestionById(id: string): KrillionIndexedQuestion | undefined {
   return KRILLION_QUESTIONS.find((q) => q.id === id);
@@ -258,6 +274,30 @@ export function advanceKrillionTurn(kr: KrillionSyncState): boolean {
   nextPlayer.liveTyping = '';
   nextPlayer.lastAnswer = undefined;
   nextPlayer.lastTier = undefined;
+
+  // If the current question's dedicated time window has expired and this turn just finished, rotate to a new question!
+  if (kr.questionRemainingSec !== undefined && kr.questionRemainingSec <= 0) {
+    const usedIds = kr.usedQuestionIds ?? [kr.questionId];
+    const nextQ = pickNextKrillionQuestion(usedIds);
+    if (!kr.usedQuestionIds) kr.usedQuestionIds = [kr.questionId];
+    if (!kr.usedQuestionIds.includes(nextQ.id)) {
+      kr.usedQuestionIds.push(nextQ.id);
+    } else if (kr.usedQuestionIds.length >= KRILLION_QUESTIONS.length) {
+      kr.usedQuestionIds = [nextQ.id];
+    }
+    kr.questionId = nextQ.id;
+    kr.prompt = nextQ.prompt;
+    kr.source = nextQ.source;
+    kr.questionNumber = (kr.questionNumber ?? 1) + 1;
+    kr.questionRemainingSec = kr.questionTotalSec ?? KRILLION_QUESTION_DURATION_SEC;
+    kr.usedAnswers = [];
+    for (const sc of kr.scores) {
+      sc.liveTyping = '';
+      sc.lastAnswer = undefined;
+      sc.lastTier = undefined;
+    }
+  }
+
   kr.turnPlayerId = nextPlayer.id;
   kr.turnRemainingSec = kr.turnTotalSec || KRILLION_TURN_DURATION_SEC;
   kr.turnIndex += 1;
