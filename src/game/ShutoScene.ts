@@ -2605,26 +2605,8 @@ export class ShutoScene {
       slot.mat.opacity = Math.min(0.84, lifeRatio * 0.92);
     }
 
-    // 4F. Crown / Tag Floating 3D Golden Crown above holder!
-    // Never obstruct the local player's own 3rd-person chase camera sightline with a giant overhead box;
-    // keep the 3D crown visible above rival holders (and while spectating) so players can hunt the holder cleanly.
-    const crownHolder = state.crownHolderId ?? '';
-    if (crownHolder && state.phase === 'playing' && (crownHolder !== state.selfId || Boolean(spec))) {
-      const holderEntry = this.remoteRigs.get(crownHolder);
-      if (holderEntry && holderEntry.rig.group.visible) {
-        this.crownMesh.visible = true;
-        this.crownMesh.position.set(
-          holderEntry.rig.group.position.x,
-          holderEntry.rig.group.position.y + 1.98 + Math.sin(state.elapsedSec * 4.8) * 0.12,
-          holderEntry.rig.group.position.z
-        );
-        this.crownMesh.rotation.y = state.elapsedSec * 2.2;
-      } else {
-        this.crownMesh.visible = false;
-      }
-    } else {
-      this.crownMesh.visible = false;
-    }
+    // 4F. Crown placement is handled cleanly after camera setup so both 3rd-person rival crowns
+    // and 1st-person dashboard floating crowns align to the active camera/cockpit!
 
     if (state.phase !== 'paused') {
       const wheelDeltaRad =
@@ -3037,30 +3019,44 @@ export class ShutoScene {
           entry.lastPacketSec = state.elapsedSec;
         }
 
-        const speedDamp = 1 - Math.exp(-6.5 * clampedDt);
+        const speedDamp = 1 - Math.exp(r.isBot ? -6.5 * clampedDt : -10.5 * clampedDt);
         entry.smoothSpeedKmh += (r.speedKmh - entry.smoothSpeedKmh) * speedDamp;
 
         if (state.phase !== 'paused') {
           entry.smoothZ += (entry.smoothSpeedKmh / 3.6) * clampedDt;
         }
 
-        const maxPredAge = remoteRole === 'cop' ? 0.05 : 0.12;
+        const maxPredAge = remoteRole === 'cop' ? 0.05 : r.isBot ? 0.12 : 0.085;
         const packetAge = Math.min(maxPredAge, Math.max(0, state.elapsedSec - entry.lastPacketSec));
         const predictedServerZ = r.z + (r.speedKmh / 3.6) * packetAge;
         const zDiff = predictedServerZ - entry.smoothZ;
 
-        if (Math.abs(zDiff) > 85) {
+        if (Math.abs(zDiff) > 140) {
           entry.smoothZ = predictedServerZ;
           entry.smoothX = r.x;
           entry.smoothYaw = r.yaw;
           entry.avoidOffsetX = 0;
           entry.smoothSpeedKmh = r.speedKmh;
+        } else if (!r.isBot) {
+          // Smooth bounded dead-reckoning for human players: never pull a moving car backward due to packet jitter!
+          const maxCorrZ = 28 * clampedDt;
+          const corrZ = Math.max(-maxCorrZ, Math.min(maxCorrZ, zDiff * (1 - Math.exp(-9.0 * clampedDt))));
+          if (r.speedKmh > 15 && zDiff > -3.5 && zDiff < 0) {
+            entry.smoothZ += Math.max(0, corrZ * 0.25);
+          } else {
+            entry.smoothZ += corrZ;
+          }
         } else {
           entry.smoothZ += zDiff * (1 - Math.exp(-7.5 * clampedDt));
         }
 
         if (state.phase !== 'paused') {
-          if (remoteRole === 'cop') {
+          if (!r.isBot) {
+            // Human players follow their real server X & yaw directly with zero fake client-side traffic-dodge swerves!
+            entry.avoidOffsetX = 0;
+            entry.smoothX += (r.x - entry.smoothX) * (1 - Math.exp(-13.5 * clampedDt));
+            entry.smoothYaw += (r.yaw - entry.smoothYaw) * (1 - Math.exp(-12.0 * clampedDt));
+          } else if (remoteRole === 'cop') {
             // AI/PvP Police units follow direct pursuit/ram lines, while staying solidly separated from NPC traffic!
             entry.avoidOffsetX = 0;
             entry.smoothX += (r.x - entry.smoothX) * (1 - Math.exp(-10.5 * clampedDt));
@@ -3618,6 +3614,48 @@ export class ShutoScene {
       this.camera.rotation.z += this.camRoll * lookElevCos;
     }
 
+    // Floating 3D Golden Crown:
+    // - In 1st-person cockpit when YOU hold the crown: mini floating crown on your dashboard!
+    // - In 3rd-person / spectate when a rival holds the crown: floating crown above the holder's roof!
+    const crownHolder = state.crownHolderId ?? '';
+    if (crownHolder && state.phase === 'playing') {
+      if (isCockpit && crownHolder === state.selfId && !spec) {
+        const dashYaw = roadTangentYaw + state.player.yaw * 0.35;
+        const sinD = Math.sin(dashYaw);
+        const cosD = Math.cos(dashYaw);
+        const bobY = Math.sin(state.elapsedSec * 4.2) * 0.011;
+        // Center-right on top of the dash, below the windshield sightline
+        const forwardM = 0.62;
+        const rightM = 0.24;
+        this.crownMesh.visible = true;
+        this.crownMesh.scale.setScalar(0.115);
+        this.crownMesh.position.set(
+          this.camX - sinD * forwardM + cosD * rightM,
+          this.camY - 0.16 + bobY,
+          (usingBuiltInCockpit ? -0.22 : 0.14) - cosD * forwardM - sinD * rightM
+        );
+        this.crownMesh.rotation.y = state.elapsedSec * 2.4;
+      } else if (crownHolder !== state.selfId || Boolean(spec)) {
+        const holderEntry = this.remoteRigs.get(crownHolder);
+        if (holderEntry && holderEntry.rig.group.visible) {
+          this.crownMesh.visible = true;
+          this.crownMesh.scale.setScalar(0.76);
+          this.crownMesh.position.set(
+            holderEntry.rig.group.position.x,
+            holderEntry.rig.group.position.y + 1.98 + Math.sin(state.elapsedSec * 4.8) * 0.12,
+            holderEntry.rig.group.position.z
+          );
+          this.crownMesh.rotation.y = state.elapsedSec * 2.2;
+        } else {
+          this.crownMesh.visible = false;
+        }
+      } else {
+        this.crownMesh.visible = false;
+      }
+    } else {
+      this.crownMesh.visible = false;
+    }
+
     if (Math.abs(this.camera.fov - this.camFov) > 0.05) {
       this.camera.fov = this.camFov;
       this.camera.updateProjectionMatrix();
@@ -3991,6 +4029,7 @@ export class ShutoScene {
       }
 
       const candidates: TagCandidate[] = [];
+      ctx.font = 'bold 9px "Silkscreen", monospace';
       for (let i = 0; i < state.remoteRacers.length; i++) {
         const r = state.remoteRacers[i];
         if (r.id === state.selfId || r.inLobby) continue;
@@ -4004,25 +4043,25 @@ export class ShutoScene {
 
         const curveX = roadCurveOffset(rz, mapId) - baseCurve;
         const relY = roadElevationAtZ(rz, mapId) - baseElev;
-        _projVec.set(curveX + rx, relY + 2.45, relZ);
+        _projVec.set(curveX + rx, relY + 2.18, relZ);
         _projVec.project(this.camera);
 
         if (_projVec.z < -1 || _projVec.z > 1) continue;
 
         const sx = Math.round((_projVec.x * 0.5 + 0.5) * W);
         const sy = Math.round((-_projVec.y * 0.5 + 0.5) * H);
-        if (sx < 40 || sx > W - 40 || sy < 30 || sy > H - 40) continue;
+        if (sx < 40 || sx > W - 40 || sy < 24 || sy > H - 36) continue;
 
-        const rolePrefix =
-          r.role === 'cop' ? '[COP]' : r.role === 'robber' ? '[OUTLAW]' : `[P${r.slot}]`;
-        const label = `${rolePrefix} ${r.name}`;
+        const distM = Math.round(Math.abs(relZ));
+        const roleTag = r.role === 'cop' ? 'COP ' : r.role === 'robber' ? 'OUTLAW ' : '';
+        const label = distM >= 55 ? `${roleTag}${r.name} ${distM}m` : `${roleTag}${r.name}`;
         const tagCol =
           r.role === 'cop' ? '#60a5fa' : r.role === 'robber' ? '#fb7185' : r.tagColor;
         const textW = ctx.measureText(label).width;
-        const boxW = Math.ceil(textW + 14);
-        const boxH = 22;
+        const boxW = Math.ceil(textW + 12);
+        const boxH = 16;
         const bx = Math.round(sx - boxW / 2);
-        const by = Math.round(sy - boxH - 10);
+        const by = Math.round(sy - boxH - 8);
 
         candidates.push({
           sx,
@@ -4044,36 +4083,33 @@ export class ShutoScene {
         const c = candidates[i];
         let curBy = c.by;
         for (let tries = 0; tries < 4; tries++) {
-          const x1 = c.bx - 4;
-          const x2 = c.bx + c.boxW + 4;
-          const y1 = curBy - 4;
-          const y2 = curBy + c.boxH + 8;
+          const x1 = c.bx - 3;
+          const x2 = c.bx + c.boxW + 3;
+          const y1 = curBy - 2;
+          const y2 = curBy + c.boxH + 6;
           const overlaps = placed.some(
             (p) => x1 < p.x2 && x2 > p.x1 && y1 < p.y2 && y2 > p.y1
           );
           if (!overlaps) break;
-          curBy = Math.max(92, curBy - (c.boxH + 10));
+          curBy = Math.max(82, curBy - (c.boxH + 6));
         }
         placed.push({
-          x1: c.bx - 4,
-          y1: curBy - 4,
-          x2: c.bx + c.boxW + 4,
-          y2: curBy + c.boxH + 8,
+          x1: c.bx - 3,
+          y1: curBy - 2,
+          x2: c.bx + c.boxW + 3,
+          y2: curBy + c.boxH + 6,
         });
 
-        if (curBy < c.by - 4) {
-          ctx.strokeStyle = c.tagColor;
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.moveTo(c.sx, curBy + c.boxH + 6);
-          ctx.lineTo(c.sx, c.anchorY - 4);
-          ctx.stroke();
-        }
+        // Distance-aware translucency so tags never obscure nearby cars or traffic gaps
+        const distAbs = Math.abs(c.depth);
+        const alpha = distAbs < 16 ? 0.44 : distAbs > 140 ? 0.62 : 0.80;
+        ctx.save();
+        ctx.globalAlpha = alpha;
 
-        ctx.fillStyle = 'rgba(7, 11, 20, 0.88)';
+        ctx.fillStyle = 'rgba(7, 11, 20, 0.56)';
         ctx.fillRect(c.bx, curBy, c.boxW, c.boxH);
         ctx.strokeStyle = c.tagColor;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 1;
         ctx.strokeRect(c.bx, curBy, c.boxW, c.boxH);
 
         ctx.fillStyle = '#05070d';
@@ -4081,16 +4117,15 @@ export class ShutoScene {
         ctx.fillStyle = c.tagColor;
         ctx.fillText(c.label, c.sx, curBy + c.boxH / 2);
 
+        // Compact pointer chevron cleanly tucked right beneath the pill
         ctx.fillStyle = c.tagColor;
         ctx.beginPath();
-        ctx.moveTo(c.sx - 5, curBy + c.boxH + 2);
-        ctx.lineTo(c.sx + 5, curBy + c.boxH + 2);
-        ctx.lineTo(c.sx, curBy + c.boxH + 8);
+        ctx.moveTo(c.sx - 3.5, curBy + c.boxH + 1);
+        ctx.lineTo(c.sx + 3.5, curBy + c.boxH + 1);
+        ctx.lineTo(c.sx, curBy + c.boxH + 5);
         ctx.closePath();
         ctx.fill();
-        ctx.strokeStyle = '#05070d';
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
+        ctx.restore();
       }
 
       // 3. Non-blocking compact score/event ticker tucked under top-right score HUD (never covers road center!)

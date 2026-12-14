@@ -349,6 +349,7 @@ export default function App() {
   const [lobbyError, setLobbyError] = useState<string>('');
   const [lobbyRacers, setLobbyRacers] = useState<RemoteRacerState[]>([]);
   const bestScoreRef = useRef<number>(loadBestScore());
+  const playerStoppedSecRef = useRef<number>(0);
 
   const [hud, setHud] = useState<HudSnapshot>(() => ({
     speedKmh: initialAutostart ? 0 : 182,
@@ -2293,9 +2294,16 @@ export default function App() {
                 localSirenSources.push({ x: rr.x, z: rr.z });
               }
             }
+            playerStoppedSecRef.current =
+              player.speedKmh < 16 ? playerStoppedSecRef.current + dt : 0;
             const localObstacles: TrafficObstacle[] = [];
             if (!player.passiveMode) {
-              localObstacles.push({ x: player.x, z: player.z, speedKmh: player.speedKmh });
+              localObstacles.push({
+                x: player.x,
+                z: player.z,
+                speedKmh: player.speedKmh,
+                stoppedSec: playerStoppedSecRef.current,
+              });
             }
             for (const rr of remoteRacersRef.current) {
               if (rr.id !== selfIdRef.current && !rr.passiveMode && !rr.inLobby) {
@@ -2848,8 +2856,8 @@ export default function App() {
             finishRun();
           }
 
-          // Broadcast player state over WebSocket at ~20Hz (include customization only when changed!)
-          if (now - lastNetSend >= 50) {
+          // Broadcast player state over WebSocket at ~30Hz for silky-smooth multiplayer tracking
+          if (now - lastNetSend >= 33) {
             lastNetSend = now;
             const sendCustom = customDirtyRef.current;
             customDirtyRef.current = false;

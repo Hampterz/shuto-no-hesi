@@ -3625,6 +3625,64 @@ test('trailing NPC cars brake to 0 and never rear-end a stopped or crashed playe
   assert.equal(movedOrStopped, true, 'Unboxed trailing NPC should swerve to a clear lane or stop safely');
 });
 
+test('chain-reaction braking stops cars behind stopped NPCs and anti-grief unblocks intentional parkers', () => {
+  const rand = makeSeededRand(90909);
+  const traffic = createTrafficState();
+
+  const bLeft = spawnNpcAt(traffic, 1, 90, 'box_truck', rand);
+  const bRight = spawnNpcAt(traffic, 3, 90, 'box_truck', rand);
+  bLeft.speedKmh = 0;
+  bLeft.baseSpeedKmh = 0;
+  bRight.speedKmh = 0;
+  bRight.baseSpeedKmh = 0;
+
+  const car1 = spawnNpcAt(traffic, 2, 72, 'sedan', rand);
+  car1.speedKmh = 95;
+  car1.baseSpeedKmh = 95;
+
+  const car2 = spawnNpcAt(traffic, 2, 25, 'wagon', rand);
+  car2.speedKmh = 115;
+  car2.baseSpeedKmh = 115;
+
+  const stoppedPlayer = {
+    x: laneToX(2),
+    z: 110,
+    speedKmh: 0,
+    width: PLAYER_DIMENSIONS.width,
+    length: PLAYER_DIMENSIONS.length,
+    stoppedSec: 0,
+  };
+
+  for (let i = 0; i < 120; i++) {
+    bLeft.z = 90;
+    bLeft.speedKmh = 0;
+    bRight.z = 90;
+    bRight.speedKmh = 0;
+    stepTrafficAI(traffic, stoppedPlayer.z, 'normal', 1 / 20, rand, 0, stoppedPlayer.x, false, {
+      mapId: 'shuto_c1',
+      playerObstacles: [stoppedPlayer],
+    });
+  }
+
+  assert.ok(car1.speedKmh <= 2, `Lead trailing NPC must stop behind player (got ${car1.speedKmh.toFixed(1)})`);
+  assert.ok(car2.speedKmh <= 2, `Second NPC in chain behind stopped NPC must also stop (got ${car2.speedKmh.toFixed(1)})`);
+  assert.ok(car1.z - car2.z > (NPC_DIMENSIONS.sedan.length + NPC_DIMENSIONS.wagon.length) * 0.5, 'Chain cars must not overlap each other');
+
+  // Anti-grief: once a player deliberately parks >= 5.5s, trailing traffic resumes rolling past so they cannot freeze the highway
+  stoppedPlayer.stoppedSec = 6.0;
+  for (let i = 0; i < 60; i++) {
+    bLeft.z = 90;
+    bLeft.speedKmh = 0;
+    bRight.z = 90;
+    bRight.speedKmh = 0;
+    stepTrafficAI(traffic, stoppedPlayer.z, 'normal', 1 / 20, rand, 0, stoppedPlayer.x, false, {
+      mapId: 'shuto_c1',
+      playerObstacles: [stoppedPlayer],
+    });
+  }
+  assert.ok(car1.speedKmh > 25, `Anti-grief should let cars resume driving past a 6s parked player (got ${car1.speedKmh.toFixed(1)} km/h)`);
+});
+
 
 
 

@@ -114,6 +114,7 @@ interface RacerRecord {
   lastHeatRamAt?: number;
   bustProgress: number; // 0..100 for robbers being pursued
   pursuedByName: string;
+  stoppedSec?: number;
   lastUpdated: number;
   // Cop tactical abilities
   empReadyAt?: number;
@@ -1300,13 +1301,17 @@ setInterval(() => {
         .map((r) => ({ x: r.x, z: r.z }));
       const playerObstacles = Array.from(room.racers.values())
         .filter((r) => !r.inLobby && !r.passiveMode)
-        .map((r) => ({
-          x: r.x,
-          z: r.z,
-          speedKmh: r.speedKmh,
-          width: PLAYER_DIMENSIONS.width,
-          length: PLAYER_DIMENSIONS.length,
-        }));
+        .map((r) => {
+          r.stoppedSec = r.speedKmh < 16 ? (r.stoppedSec ?? 0) + dt : 0;
+          return {
+            x: r.x,
+            z: r.z,
+            speedKmh: r.speedKmh,
+            width: PLAYER_DIMENSIONS.width,
+            length: PLAYER_DIMENSIONS.length,
+            stoppedSec: r.stoppedSec,
+          };
+        });
 
       stepTrafficAI(
         room.traffic,

@@ -92,6 +92,8 @@ export interface TrafficObstacle {
   speedKmh: number;
   width?: number;
   length?: number;
+  /** Seconds this player/racer has been parked (<16 km/h); used to prevent intentional roadblock griefing. */
+  stoppedSec?: number;
 }
 
 export interface TrafficStepOptions {
@@ -1363,7 +1365,9 @@ export function stepTrafficAI(
           aheadCenterZ = other.z;
           aheadHalfL = otherExt.halfL;
           aheadIsPlayerObstacle = false;
-          aheadIsJam = Boolean(other.tunnelJackknife || other.speedKmh < 26);
+          aheadIsJam = Boolean(
+            other.tunnelJackknife || other.speedKmh < 40 || (other.isBraking && other.speedKmh < 75)
+          );
         }
       }
     }
@@ -1371,6 +1375,9 @@ export function stepTrafficAI(
     const targetLaneCenterX = laneToX(npc.targetLane);
     for (let oi = 0; oi < playerObstacles.length; oi++) {
       const obs = playerObstacles[oi];
+      // Anti-grief guard: if a player deliberately parks across lanes for >= 5.5s,
+      // NPCs refuse to be permanently frozen and roll/swerve past so they can't trap others!
+      if ((obs.stoppedSec ?? 0) >= 5.5) continue;
       const obsHalfW = (obs.width ?? 1.95) * 0.5;
       const obsHalfL = (obs.length ?? 4.6) * 0.5;
       const inOurPath =
@@ -1420,61 +1427,65 @@ export function stepTrafficAI(
     const headwayFactor = npc.headwayFactor ?? 1.0;
     const mergeAggression = npc.mergeAggression ?? 1.0;
 
-    // Smart collision avoidance & kinematic braking: stops cleanly down to 0 km/h behind crashes/players!
+    // Smart chain-reaction collision avoidance & progressive braking:
+    // Every car in a lane behind a stopped player OR a stopped/braking NPC slows down smoothly to 0 km/h!
     const hasBlockerAhead = aheadNpc !== null || aheadIsPlayerObstacle;
     const closingMps = hasBlockerAhead
       ? Math.max(0, (npc.speedKmh - aheadSpeedKmh) * HIGHWAY_CONFIG.KMH_TO_MPS)
       : 0;
     const kinematicStopDist =
-      aheadIsPlayerObstacle || aheadIsJam ? (closingMps * closingMps) / 26 + 13 : 0;
+      aheadIsPlayerObstacle || aheadIsJam || aheadSpeedKmh < 45
+        ? (closingMps * closingMps) / 24 + 14
+        : 0;
     const safeGap = Math.max(
-      ((aheadIsJam ? 34 : isStreetRacer ? 20 : 14.5) + npc.speedKmh * 0.14) * headwayFactor,
+      ((aheadIsJam ? 36 : isStreetRacer ? 20 : 15) + npc.speedKmh * 0.15) * headwayFactor,
       kinematicStopDist
     );
 
     if (hasBlockerAhead && aheadDist < safeGap) {
-      if ((aheadIsJam || (aheadIsPlayerObstacle && aheadSpeedKmh < 35)) && aheadDist < 32) {
+      if ((aheadIsJam || aheadSpeedKmh < 35) && aheadDist < 34) {
         npc.crashHazardTimer = Math.max(npc.crashHazardTimer ?? 0, 1.8);
       }
-      const emergencyReact = aheadIsPlayerObstacle || aheadIsJam || aheadDist < 18;
-      if ((npc.brakeReactionTimer ?? 0) <= 0 && !npc.isBraking && aheadDist > 9 && !emergencyReact) {
-        // Brief human perception delay (0.14..0.38s) before brake lights snap on
-        npc.brakeReactionTimer = 0.14 + ((npc.id * 17) % 10) * 0.024;
+      const emergencyReact = aheadIsPlayerObstacle || aheadIsJam || aheadSpeedKmh < 45 || aheadDist < 20;
+      if ((npc.brakeReactionTimer ?? 0) <= 0 && !npc.isBraking && aheadDist > 10 && !emergencyReact) {
+        // Brief human perception delay (0.12..0.32s) before brake lights snap on
+        npc.brakeReactionTimer = 0.12 + ((npc.id * 17) % 10) * 0.020;
       }
-      if ((npc.brakeReactionTimer ?? 0) > 0 && aheadDist > 7.5 && !emergencyReact) {
+      if ((npc.brakeReactionTimer ?? 0) > 0 && aheadDist > 8.5 && !emergencyReact) {
         npc.brakeReactionTimer = Math.max(0, (npc.brakeReactionTimer ?? 0) - clampedDt);
       } else {
-        const minAllowedSpd = aheadIsPlayerObstacle || aheadSpeedKmh < 35 ? 0 : 38;
+        const minAllowedSpd = aheadIsPlayerObstacle || aheadSpeedKmh < 38 ? 0 : 38;
         let targetSpeed: number;
         if (aheadDist < 5.0) {
           targetSpeed = Math.max(minAllowedSpd, Math.min(aheadSpeedKmh, aheadSpeedKmh * 0.45 - 8));
-        } else if (aheadDist < 12.0 && aheadSpeedKmh < 16) {
+        } else if (aheadDist < 13.0 && aheadSpeedKmh < 16) {
           targetSpeed = 0;
         } else {
           targetSpeed = Math.max(
             minAllowedSpd,
-            aheadSpeedKmh - (aheadDist < 9 ? 16 : aheadIsPlayerObstacle ? 6 : 2.5)
+            aheadSpeedKmh - (aheadDist < 10 ? 16 : aheadIsPlayerObstacle || aheadIsJam ? 5 : 2.5)
           );
         }
         if (npc.speedKmh > targetSpeed + 0.5) {
           npc.isBraking = true;
-          const decelRate = emergencyReact
-            ? Math.max(72, Math.min(135, 56 + closingMps * 2.1))
-            : aheadDist < 8
-              ? 68
-              : 44 + (mergeAggression - 0.8) * 18;
-          npc.speedKmh = Math.max(targetSpeed, npc.speedKmh - decelRate * clampedDt);
+          const urgency = Math.max(0.32, Math.min(1.0, 1 - aheadDist / Math.max(1, safeGap)));
+          const baseDecel = emergencyReact
+            ? 32 + urgency * Math.max(44, Math.min(82, closingMps * 2.3))
+            : aheadDist < 9
+              ? 62
+              : 38 + (mergeAggression - 0.8) * 16;
+          npc.speedKmh = Math.max(targetSpeed, npc.speedKmh - baseDecel * clampedDt);
         } else {
           npc.speedKmh = Math.min(npc.speedKmh, targetSpeed);
-          npc.isBraking = aheadDist < 11 || aheadIsJam || aheadIsPlayerObstacle;
+          npc.isBraking = aheadDist < 12 || aheadIsJam || aheadIsPlayerObstacle;
         }
-        if (aheadSpeedKmh <= 2 && aheadDist < 4.0 && npc.speedKmh < 3) {
+        if (aheadSpeedKmh <= 2 && aheadDist < 4.5 && npc.speedKmh < 3.5) {
           npc.speedKmh = 0;
           npc.isBraking = true;
         }
       }
       // Hard bumper guard so braking cars NEVER creep/clip into the vehicle ahead!
-      const minBumperGap = aheadIsPlayerObstacle ? 1.15 : 0.45;
+      const minBumperGap = aheadIsPlayerObstacle ? 1.15 : 0.75;
       if (aheadDist < minBumperGap) {
         const minZ = aheadCenterZ - (dims.length * 0.5 + aheadHalfL) - minBumperGap;
         npc.z = Math.min(npc.z, minZ);
@@ -1483,7 +1494,7 @@ export function stepTrafficAI(
       }
 
       const canEvasiveSwerve =
-        aheadIsPlayerObstacle && aheadDist > 8 && closingMps > 7 && npc.speedKmh > 25;
+        (aheadIsPlayerObstacle || aheadSpeedKmh < 42) && aheadDist > 8 && closingMps > 5 && npc.speedKmh > 22;
       if (
         !mustMergeInward &&
         (!isHeavyVehicle(npc.type) || canEvasiveSwerve) &&
