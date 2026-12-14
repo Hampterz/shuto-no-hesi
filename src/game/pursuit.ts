@@ -279,7 +279,7 @@ export function stepDynamicHeatState(params: {
   }
 
   if (params.recentlyRammed) {
-    meter = Math.min(100, meter + 7.5);
+    meter = Math.min(100, meter + 4.0);
   }
 
   const activelyChased = !params.jammed && (params.closestCopDist < 58 || params.inHeliBeam);
@@ -290,14 +290,14 @@ export function stepDynamicHeatState(params: {
       meter = Math.max(0, meter - 2.4 * dt);
     }
   } else if (activelyChased) {
-    let gainPerSec = params.closestCopDist < 16 ? 4.0 : params.closestCopDist < 34 ? 3.0 : 1.9;
-    if (params.inHeliBeam) gainPerSec += 2.6;
-    if (params.robberSpeedKmh > 215) gainPerSec += 0.7;
+    let gainPerSec = params.closestCopDist < 16 ? 1.8 : params.closestCopDist < 34 ? 1.25 : 0.75;
+    if (params.inHeliBeam) gainPerSec += 1.1;
+    if (params.robberSpeedKmh > 215) gainPerSec += 0.35;
     meter = Math.min(100, meter + gainPerSec * dt);
   } else if (params.robberSpeedKmh >= 170) {
-    // Nonstop high-speed fleeing escalates Wanted Stars over time instead of freezing at 1★!
+    // Gradual high-speed escalation instead of rushing 1★ -> 5★ in seconds
     const speedGain =
-      params.robberSpeedKmh >= 260 ? 3.25 : params.robberSpeedKmh >= 215 ? 2.45 : 1.65;
+      params.robberSpeedKmh >= 260 ? 1.05 : params.robberSpeedKmh >= 215 ? 0.75 : 0.45;
     meter = Math.min(100, meter + speedGain * dt);
   } else if (params.closestCopDist > 68 && !params.inHeliBeam) {
     // Laying low / slowing down out of cop sight cools heat back down
@@ -694,10 +694,10 @@ export function computeAiCopPursuitCommand(params: {
   const [safeMinLane, safeMaxLane] = getSafeLaneRangeAtZ(cop.z, 90, mapId);
   const robberLane = Math.max(safeMinLane, Math.min(safeMaxLane, xToLane(target.x)));
 
-  // If cop overshot significantly ahead of robber (-12..-90m), brake-check directly in robber's lane!
-  if (dz < -12) {
+  // If cop pulled ahead of robber (-4..-90m), ease off & brake-box in robber's lane rather than racing away!
+  if (dz < -4) {
     return {
-      desiredSpeedKmh: Math.max(76, target.speedKmh - Math.min(68, 18 + Math.abs(dz) * 1.4)),
+      desiredSpeedKmh: Math.max(76, target.speedKmh - Math.min(68, 16 + Math.abs(dz) * 1.6)),
       targetLane: robberLane,
       targetX: target.x,
       tactic: 'brake_box',
@@ -707,7 +707,7 @@ export function computeAiCopPursuitCommand(params: {
     };
   }
 
-  const inStrikeRange = dz <= 14 && dz >= -12;
+  const inStrikeRange = dz <= 14 && dz >= -4;
   const isSecondaryFlanker = copIndex % 2 === 1 && totalCops > 1;
 
   // Always check highway traffic blocking the cop's lane so cops steer around cars instead of phasing!
@@ -745,10 +745,13 @@ export function computeAiCopPursuitCommand(params: {
       );
       desiredSpeedKmh = target.speedKmh + (dz > 0 ? 10 : -4) + ramBonus * 0.7;
     } else {
-      // Primary interceptor: steer directly INTO robber X to execute PIT / ram!
+      // Primary interceptor: steer directly INTO robber X to execute PIT / ram without blowing past them!
       tactic = 'pit_ram';
       desiredTargetX = target.x;
-      desiredSpeedKmh = target.speedKmh + (dz > -1.2 ? 14 : -8) + heatBonus * 0.25 + ramBonus * 0.75;
+      desiredSpeedKmh =
+        dz > 2.5
+          ? target.speedKmh + 10 + heatBonus * 0.25 + ramBonus * 0.6
+          : target.speedKmh + 1;
     }
     if (blockedAhead) {
       desiredSpeedKmh = Math.min(desiredSpeedKmh, Math.max(88, blockerSpeed));

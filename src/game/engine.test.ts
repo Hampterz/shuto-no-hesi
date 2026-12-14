@@ -2156,8 +2156,8 @@ test('dynamic heat climbs under pursuit, cools when escaping, chopper speed is o
     speedRunMeter = fleeUp.heatMeter;
   }
   assert.ok(
-    speedRunMeter > 35,
-    `Continuous 245 km/h fleeing must climb Wanted Stars over time (got ${speedRunMeter.toFixed(1)})`
+    speedRunMeter > 17 && speedRunMeter < 35,
+    `Continuous 245 km/h fleeing should climb Wanted Stars gradually instead of rushing (got ${speedRunMeter.toFixed(1)})`
   );
 
   // Escalate heat while close to cops, then cool down once laying low (<170 km/h) far away
@@ -2176,7 +2176,7 @@ test('dynamic heat climbs under pursuit, cools when escaping, chopper speed is o
     });
     meter = up.heatMeter;
   }
-  assert.ok(meter > 65, `Sustained chase + heli beam must raise heat meter above 65 (got ${meter.toFixed(1)})`);
+  assert.ok(meter > 48 && meter < 68, `Sustained chase + heli beam must raise heat meter steadily without rushing (got ${meter.toFixed(1)})`);
 
   let coolingSeen = false;
   for (let i = 0; i < 60; i++) {

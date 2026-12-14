@@ -1416,29 +1416,12 @@ setInterval(() => {
           }
 
           if (cmd.shouldRepositionBehind) {
-            const ambushAheadCount = activeAiCops.filter((c) => c.isAmbushUnit).length;
-            if (
-              heatProfile.hasAmbush &&
-              !racer.isAmbushUnit &&
-              curCopIdx % 2 === 1 &&
-              ambushAheadCount < 2 &&
-              nearest.z - racer.z > 240
-            ) {
-              const ambushZ = nearest.z + 245;
-              const ambushBounds = getRoadBoundsAtZ(ambushZ, room.settings.mapId);
-              racer.isAmbushUnit = true;
-              racer.z = ambushZ;
-              racer.x = ambushBounds.rightEdgeX - 1.3;
-              racer.speedKmh = 0;
-              racer.yaw = -0.18;
-              racer.sirenOn = true;
-            } else {
-              racer.isAmbushUnit = false;
-              racer.z = cmd.nextRearZ;
-              racer.speedKmh = cmd.desiredSpeedKmh;
-              racer.targetLane = cmd.targetLane;
-              racer.x = laneToX(cmd.targetLane);
-            }
+            // Always reposition rear-spawned AI cops behind the robber so they catch up from behind rather than popping in front
+            racer.isAmbushUnit = false;
+            racer.z = cmd.nextRearZ;
+            racer.speedKmh = Math.min(cmd.desiredSpeedKmh, nearest.speedKmh + 18);
+            racer.targetLane = cmd.targetLane;
+            racer.x = laneToX(cmd.targetLane);
           } else {
             const accelRate =
               cmd.tactic === 'ambush_wait'
