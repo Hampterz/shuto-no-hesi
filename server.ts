@@ -421,6 +421,22 @@ function sanitizeSettings(partial: Partial<RoomSettings>, base: RoomSettings): R
       typeof partial.catchUpEnabled === 'boolean' ? partial.catchUpEnabled : Boolean(base.catchUpEnabled),
     krillionEnabled:
       typeof partial.krillionEnabled === 'boolean' ? partial.krillionEnabled : Boolean(base.krillionEnabled),
+    krillionTurnSec:
+      typeof partial.krillionTurnSec === 'number' && Number.isFinite(partial.krillionTurnSec)
+        ? Math.max(5, Math.min(20, Math.round(partial.krillionTurnSec)))
+        : Math.max(5, Math.min(20, Math.round(base.krillionTurnSec ?? 10))),
+    krillionRoundSec:
+      typeof partial.krillionRoundSec === 'number' && Number.isFinite(partial.krillionRoundSec)
+        ? Math.max(30, Math.min(300, Math.round(partial.krillionRoundSec)))
+        : Math.max(30, Math.min(300, Math.round(base.krillionRoundSec ?? 120))),
+    krillionHearts:
+      typeof partial.krillionHearts === 'number' && Number.isFinite(partial.krillionHearts)
+        ? Math.max(1, Math.min(5, Math.round(partial.krillionHearts)))
+        : Math.max(1, Math.min(5, Math.round(base.krillionHearts ?? 3))),
+    krillionTriggerMode:
+      partial.krillionTriggerMode === 'shrimp' || partial.krillionTriggerMode === 'timer'
+        ? partial.krillionTriggerMode
+        : (base.krillionTriggerMode ?? 'timer'),
     pvpCaughtMode:
       partial.pvpCaughtMode === 'spectate' || partial.pvpCaughtMode === 'turn_cop'
         ? partial.pvpCaughtMode

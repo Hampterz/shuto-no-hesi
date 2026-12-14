@@ -1471,6 +1471,26 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                             className="w-full accent-[#38bdf8] cursor-pointer disabled:cursor-not-allowed"
                             data-testid="slider-krillion-turn-sec"
                           />
+                          <div className="flex items-center gap-1 pt-0.5">
+                            {[5, 8, 10, 15, 20].map((sec) => {
+                              const active = Math.round(settings.krillionTurnSec ?? 10) === sec;
+                              return (
+                                <button
+                                  key={sec}
+                                  type="button"
+                                  disabled={!canEdit}
+                                  onClick={() => applyPatch({ krillionTurnSec: sec })}
+                                  className={`flex-1 py-0.5 border font-pixel text-[5px] ${
+                                    active
+                                      ? 'border-[#38bdf8] bg-[#102644] text-cyan-200'
+                                      : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                                  } disabled:cursor-not-allowed`}
+                                >
+                                  {sec}S
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                         <div className="space-y-1">
                           <div className="flex items-center justify-between font-pixel text-[5.5px] text-rose-300">
@@ -1512,7 +1532,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                           </div>
                           <input
                             type="range"
-                            min={60}
+                            min={30}
                             max={300}
                             step={15}
                             disabled={!canEdit}
@@ -1523,6 +1543,33 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                             className="w-full accent-[#38bdf8] cursor-pointer disabled:cursor-not-allowed"
                             data-testid="slider-krillion-round-sec"
                           />
+                          <div className="flex items-center gap-1 pt-0.5">
+                            {[
+                              [45, '45S'],
+                              [60, '1M'],
+                              [90, '1.5M'],
+                              [120, '2M'],
+                              [180, '3M'],
+                              [300, '5M'],
+                            ].map(([sec, label]) => {
+                              const active = Math.round(settings.krillionRoundSec ?? 120) === sec;
+                              return (
+                                <button
+                                  key={sec}
+                                  type="button"
+                                  disabled={!canEdit}
+                                  onClick={() => applyPatch({ krillionRoundSec: Number(sec) })}
+                                  className={`flex-1 py-0.5 border font-pixel text-[5px] ${
+                                    active
+                                      ? 'border-[#38bdf8] bg-[#102644] text-cyan-200'
+                                      : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                                  } disabled:cursor-not-allowed`}
+                                >
+                                  {label}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                         <div className="sm:col-span-2 flex items-center justify-between gap-2 pt-1 border-t border-[#1e2c48]">
                           <span className="font-pixel text-[5.5px] text-cyan-200">
