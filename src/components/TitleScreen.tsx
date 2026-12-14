@@ -1,5 +1,10 @@
-import React, { useState } from 'react';
-import { Check, Copy, Crown, Globe, Play, Sliders, Users, Wifi, Wrench } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Copy, Crown, Download, Globe, Play, Sliders, Users, Wifi, Wrench } from 'lucide-react';
+import {
+  GlbPrewarmProgress,
+  getGlbPrewarmProgress,
+  subscribeGlbPrewarmProgress,
+} from '../game/glbCarLoader';
 import {
   GAME_MODES,
   MAP_PRESETS,
@@ -49,6 +54,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onTestKrillion,
 }) => {
   const [copiedTarget, setCopiedTarget] = useState<'local' | 'render' | null>(null);
+  const [modelProg, setModelProg] = useState<GlbPrewarmProgress>(() => getGlbPrewarmProgress());
+  useEffect(() => subscribeGlbPrewarmProgress(setModelProg), []);
   const preset = PLAYER_CAR_PRESETS[customization.model] ?? PLAYER_CAR_PRESETS.jdm_sport_99;
   const modeMeta = GAME_MODES[settings.gameMode] ?? GAME_MODES.endless;
   const mapMeta = MAP_PRESETS[settings.mapId] ?? MAP_PRESETS.shuto_c1;
@@ -340,6 +347,37 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </span>
           </div>
         </div>
+
+        {/* First-Time / Reloading 3D Model Cache Progress Bar */}
+        {modelProg.active && modelProg.networkDownloads > 0 && (
+          <div
+            className="pixel-panel px-3 py-2 bg-[#0a1222]/92 border border-cyan-500/50 space-y-1.5"
+            data-testid="glb-prewarm-progress"
+          >
+            <div className="flex items-center justify-between gap-2 font-pixel text-[6px]">
+              <span className="text-cyan-300 flex items-center gap-1.5">
+                <Download className="w-3 h-3 animate-bounce" />
+                {modelProg.reloading
+                  ? 'RELOADING 3D CAR MODELS...'
+                  : 'LOADING 3D MODELS FOR FIRST TIME...'}
+              </span>
+              <span className="text-amber-300 tabular-nums">
+                {modelProg.done}/{modelProg.total} ({modelProg.percent}%)
+              </span>
+            </div>
+            <div className="w-full h-2 bg-[#060911] border border-[#233252] overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-200"
+                style={{ width: `${Math.max(4, modelProg.percent)}%` }}
+              />
+            </div>
+            {modelProg.currentLabel && (
+              <div className="font-retro text-[11px] text-slate-400 truncate">
+                CACHING TO DEVICE: {modelProg.currentLabel}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Crisp Control Legend (adapts for Mobile Touch vs Desktop Keyboard!) */}
         {isMobile ? (

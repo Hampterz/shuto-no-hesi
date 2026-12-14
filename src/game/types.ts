@@ -224,7 +224,7 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   antiCheeseShoulder: true,
   oncomingTraffic: false,
   roadSplitsEnabled: true,
-  jctBranchingEnabled: true,
+  jctBranchingEnabled: false,
   constructionZonesEnabled: true,
   heartsEnabled: false,
   maxHearts: 3,
@@ -903,6 +903,106 @@ export interface SyncedNpcPacket {
   crashHazardTimer?: number;
   tunnelJackknife?: boolean;
   isRoadblock?: boolean;
+}
+
+export const NPC_TYPE_ORDER: NpcVehicleType[] = [
+  'sedan',
+  'hatchback',
+  'kei_car',
+  'coupe',
+  'muscle_classic',
+  'wagon',
+  'taxi',
+  'van',
+  'ambulance',
+  'suv',
+  'pickup',
+  'kei_truck',
+  'flatbed_truck',
+  'box_truck',
+  'semi_truck',
+  'bus',
+];
+
+export const NPC_DRIVER_ORDER: NpcDriverKind[] = ['normal', 'slowpoke', 'speeder', 'street_racer'];
+
+export type SyncedNpcTuple = [
+  number, // 0: id
+  number, // 1: typeIdx
+  number, // 2: specSeed
+  number, // 3: lane
+  number, // 4: targetLane
+  number, // 5: x
+  number, // 6: z
+  number, // 7: speedKmh
+  number, // 8: yaw
+  number, // 9: bitflags (bit0=isBraking, bit1=isOncoming, bit2=tunnelJackknife, bit3=isRoadblock, bits4..5=signalDir+1)
+  number, // 10: driverIdx
+  number?, // 11: crashVx
+  number?, // 12: crashYawVel
+  number?, // 13: crashSpinTimer
+  number?, // 14: crashHazardTimer
+];
+
+export function packNpcTuple(p: SyncedNpcPacket): SyncedNpcTuple {
+  const typeIdx = Math.max(0, NPC_TYPE_ORDER.indexOf(p.type));
+  const driverIdx = Math.max(0, NPC_DRIVER_ORDER.indexOf(p.driverKind ?? 'normal'));
+  const sigBits = ((p.signalDir + 1) & 3) << 4;
+  const flags =
+    (p.isBraking ? 1 : 0) |
+    (p.isOncoming ? 2 : 0) |
+    (p.tunnelJackknife ? 4 : 0) |
+    (p.isRoadblock ? 8 : 0) |
+    sigBits;
+  const cVx = p.crashVx ? Math.round(p.crashVx * 100) / 100 : 0;
+  const cYaw = p.crashYawVel ? Math.round(p.crashYawVel * 100) / 100 : 0;
+  const cSpin = p.crashSpinTimer ? Math.round(p.crashSpinTimer * 100) / 100 : 0;
+  const cHaz = p.crashHazardTimer ? Math.round(p.crashHazardTimer * 100) / 100 : 0;
+  const base: SyncedNpcTuple = [
+    p.id,
+    typeIdx,
+    p.specSeed,
+    p.lane,
+    p.targetLane,
+    Math.round(p.x * 100) / 100,
+    Math.round(p.z * 100) / 100,
+    Math.round(p.speedKmh * 10) / 10,
+    Math.round(p.yaw * 1000) / 1000,
+    flags,
+    driverIdx,
+  ];
+  if (cVx !== 0 || cYaw !== 0 || cSpin !== 0 || cHaz !== 0) {
+    base.push(cVx, cYaw, cSpin, cHaz);
+  }
+  return base;
+}
+
+export function unpackNpcTuple(row: SyncedNpcTuple | SyncedNpcPacket): SyncedNpcPacket {
+  if (!Array.isArray(row)) return row;
+  const flags = Number(row[9] || 0);
+  const sigRaw = ((flags >> 4) & 3) - 1;
+  const signalDir: -1 | 0 | 1 = sigRaw <= -1 ? -1 : sigRaw >= 1 ? 1 : 0;
+  return {
+    id: row[0],
+    type: NPC_TYPE_ORDER[row[1]] ?? 'sedan',
+    specSeed: row[2],
+    lane: row[3],
+    targetLane: row[4],
+    x: row[5],
+    z: row[6],
+    speedKmh: row[7],
+    yaw: row[8],
+    isBraking: (flags & 1) !== 0,
+    isOncoming: (flags & 2) !== 0,
+    tunnelJackknife: (flags & 4) !== 0,
+    isRoadblock: (flags & 8) !== 0,
+    signalDir,
+    driverKind: NPC_DRIVER_ORDER[row[10]] ?? 'normal',
+    crashVx: row[11] ?? 0,
+    crashYawVel: row[12] ?? 0,
+    crashSpinTimer: row[13] ?? 0,
+    crashHazardTimer: row[14] ?? 0,
+  };
 }
 
 export type ScoreEventKind =

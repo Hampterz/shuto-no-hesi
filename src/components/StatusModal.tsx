@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Crown,
@@ -24,6 +24,12 @@ import {
   kmhToMph,
 } from '../game/types';
 import { SettingTooltip } from './SettingTooltip';
+import {
+  GlbPrewarmProgress,
+  getGlbPrewarmProgress,
+  reloadAllCachedGlbModels,
+  subscribeGlbPrewarmProgress,
+} from '../game/glbCarLoader';
 
 interface PauseModalProps {
   roomCode: string;
@@ -82,6 +88,8 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onReturnTitle,
 }) => {
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [modelProg, setModelProg] = useState<GlbPrewarmProgress>(() => getGlbPrewarmProgress());
+  useEffect(() => subscribeGlbPrewarmProgress(setModelProg), []);
 
   return (
     <div
@@ -525,6 +533,44 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               </div>
             </SettingTooltip>
           )}
+
+          {/* Device 3D Model Cache Reset / Reload */}
+          <SettingTooltip text="Deletes all locally cached .glb car models on this device and re-downloads them fresh.">
+            <div className="pt-1 border-t border-[#1e2c48] space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-pixel text-[6.5px] text-cyan-300">
+                    ON-DEVICE 3D MODEL CACHE
+                  </div>
+                  <div className="font-retro text-[12px] text-slate-400">
+                    {modelProg.active
+                      ? `Downloading ${modelProg.done}/${modelProg.total} (${modelProg.percent}%)`
+                      : `${modelProg.done}/${modelProg.total} models stored locally`}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={modelProg.active && modelProg.reloading}
+                  onClick={() => void reloadAllCachedGlbModels(() => true)}
+                  className="px-2.5 py-1.5 border border-cyan-400/70 bg-[#0d2238] hover:bg-[#133252] font-pixel text-[6px] text-cyan-100 flex items-center gap-1.5 disabled:opacity-50"
+                  data-testid="pause-reload-models-btn"
+                >
+                  <RotateCcw className={`w-3 h-3 ${modelProg.reloading ? 'animate-spin' : ''}`} />
+                  <span>
+                    {modelProg.reloading ? `RELOADING ${modelProg.percent}%` : 'RELOAD MODELS'}
+                  </span>
+                </button>
+              </div>
+              {modelProg.active && (
+                <div className="w-full h-1.5 bg-[#060911] border border-[#233252] overflow-hidden">
+                  <div
+                    className="h-full bg-cyan-400 transition-all duration-200"
+                    style={{ width: `${Math.max(4, modelProg.percent)}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          </SettingTooltip>
         </div>
       </div>
     </div>

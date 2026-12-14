@@ -106,6 +106,7 @@ import {
 } from './trafficAI';
 import {
   DEFAULT_GRAPHICS_SETTINGS,
+  DEFAULT_ROOM_SETTINGS,
   HIGHWAY_CONFIG,
   MAP_ORDER,
   NPC_DIMENSIONS,
@@ -120,7 +121,9 @@ import {
   kmToMiles,
   kmhToMph,
   laneToX,
+  packNpcTuple,
   roadElevationAtZ,
+  unpackNpcTuple,
 } from './types';
 import { freezeStaticSubtree, mergeStaticGroupMeshes } from './meshOptimizer';
 import { SoundEngine } from './soundEngine';
@@ -3585,15 +3588,16 @@ test('adaptive traffic with oncoming stays dense without huge dead gaps while pr
 test('trailing NPC cars brake to 0 and never rear-end a stopped or crashed player', () => {
   const rand = makeSeededRand(31337);
   const traffic = createTrafficState();
+  const clearOpts = { roadSplitsEnabled: false };
   // Boxed scenario: lanes 1 and 3 have stopped hazard vehicles beside the player so sedan CANNOT swerve
-  const blockerLeft = spawnNpcAt(traffic, 1, 244, 'box_truck', rand);
-  const blockerRight = spawnNpcAt(traffic, 3, 244, 'box_truck', rand);
+  const blockerLeft = spawnNpcAt(traffic, 1, 244, 'box_truck', rand, 'shuto_c1', 'standard', clearOpts);
+  const blockerRight = spawnNpcAt(traffic, 3, 244, 'box_truck', rand, 'shuto_c1', 'standard', clearOpts);
   blockerLeft.speedKmh = 0;
   blockerLeft.baseSpeedKmh = 0;
   blockerRight.speedKmh = 0;
   blockerRight.baseSpeedKmh = 0;
 
-  const behindSedan = spawnNpcAt(traffic, 2, 205, 'sedan', rand);
+  const behindSedan = spawnNpcAt(traffic, 2, 205, 'sedan', rand, 'shuto_c1', 'standard', clearOpts);
   behindSedan.speedKmh = 115;
   behindSedan.baseSpeedKmh = 115;
 
@@ -3612,6 +3616,7 @@ test('trailing NPC cars brake to 0 and never rear-end a stopped or crashed playe
     blockerRight.speedKmh = 0;
     stepTrafficAI(traffic, stoppedPlayer.z, 'normal', 1 / 20, rand, stoppedPlayer.speedKmh, stoppedPlayer.x, false, {
       mapId: 'shuto_c1',
+      roadSplitsEnabled: false,
       playerObstacles: [stoppedPlayer],
     });
     const dx = Math.abs(behindSedan.x - stoppedPlayer.x);
@@ -3624,9 +3629,10 @@ test('trailing NPC cars brake to 0 and never rear-end a stopped or crashed playe
 
   const combinedHalfL = (NPC_DIMENSIONS.sedan.length + PLAYER_DIMENSIONS.length) * 0.5;
   const bumperGap = stoppedPlayer.z - behindSedan.z - combinedHalfL;
-  assert.ok(bumperGap >= 0.8, `Trailing NPC must stop cleanly behind crashed player without rear-ending (gap=${bumperGap.toFixed(2)}m)`);
+  assert.ok(bumperGap >= 0.8 && bumperGap <= 6.5, `Trailing NPC must stop tightly behind player without a huge 3-car gap (gap=${bumperGap.toFixed(2)}m)`);
   assert.ok(behindSedan.speedKmh <= 2, `Trailing NPC should come to a full stop behind stopped player (got ${behindSedan.speedKmh.toFixed(1)} km/h)`);
   assert.equal(behindSedan.isBraking, true, 'Trailing NPC must illuminate brake lights when stopped behind player');
+  assert.equal(behindSedan.crashHazardTimer ?? 0, 0, 'Un-crashed stopping NPC must not flash false crash hazards');
 
   // Unboxed scenario: open adjacent lane allows trailing coupe to swerve or stop without ever colliding!
   const swerveTraffic = createTrafficState();
@@ -3878,6 +3884,93 @@ test('Krillion Damerau-Levenshtein verifier enforces all 4 autocorrect guardrail
   const autoInput = computeKrillionAutopilotInput(autoPlayer, [], 'shuto_c1');
   assert.equal(autoInput.brake, true, 'Autopilot should gently slow fast cars down to safe cruise');
   assert.equal(autoInput.boost, false, 'Autopilot must never boost');
+});
+
+test('compact SyncedNpcTuple round-trips cleanly and stopped players still receive traffic from behind', () => {
+  const sample: SyncedNpcPacket = {
+    id: 42,
+    type: 'box_truck',
+    specSeed: 9123,
+    driverKind: 'slowpoke',
+    lane: 2,
+    targetLane: 3,
+    x: 1.75,
+    z: 840.25,
+    speedKmh: 88.5,
+    isBraking: true,
+    signalDir: 1,
+    yaw: -0.042,
+    isOncoming: false,
+    crashVx: 1.2,
+    crashYawVel: -0.5,
+    crashSpinTimer: 0.4,
+    crashHazardTimer: 2.5,
+    tunnelJackknife: false,
+    isRoadblock: true,
+  };
+  const packed = packNpcTuple(sample);
+  assert.ok(Array.isArray(packed), 'packNpcTuple should produce compact array');
+  const unpacked = unpackNpcTuple(packed);
+  assert.equal(unpacked.id, sample.id);
+  assert.equal(unpacked.type, sample.type);
+  assert.equal(unpacked.driverKind, sample.driverKind);
+  assert.equal(unpacked.signalDir, 1);
+  assert.equal(unpacked.isBraking, true);
+  assert.equal(unpacked.isRoadblock, true);
+  assert.equal(unpacked.crashHazardTimer, 2.5);
+
+  const rand = makeSeededRand(77);
+  const stoppedState = createTrafficState();
+  const stoppedZ = 600;
+  for (let i = 0; i < 60; i++) {
+    stepTrafficAI(stoppedState, stoppedZ, 'normal', 1 / 60, rand, 0, laneToX(2), false, {
+      mapId: 'shuto_c1',
+      playerObstacles: [{ x: laneToX(2), z: stoppedZ, speedKmh: 0, stoppedSec: 1.0 }],
+    });
+  }
+  const trailingBehind = stoppedState.npcs.filter((n) => !n.isOncoming && n.z < stoppedZ - 20);
+  assert.ok(
+    trailingBehind.length >= 2,
+    `Stopped player must still get incoming traffic spawning behind them (got ${trailingBehind.length})`
+  );
+});
+
+test('high-speed boost preserves ahead traffic with zero visible pop-in and JCT branching defaults off', () => {
+  assert.equal(
+    DEFAULT_ROOM_SETTINGS.jctBranchingEnabled,
+    false,
+    'Discontinuous mid-run JCT map teleport branching should default off'
+  );
+  const rand = makeSeededRand(9090);
+  const traffic = createTrafficState();
+  seedInitialTraffic(traffic, 0, 'adaptive', rand, 'shuto_c1', 'adaptive', {
+    roadSplitsEnabled: true,
+    constructionZonesEnabled: true,
+  }, true);
+
+  let pz = 0;
+  const speedKmh = 420;
+  let minVisibleAhead = 999;
+  const dt = 0.05;
+  for (let tick = 0; tick < 1800; tick++) {
+    pz += (speedKmh / 3.6) * dt;
+    const prevIds = new Set(traffic.npcs.map((n) => n.id));
+    stepTrafficAI(traffic, pz, 'adaptive', dt, rand, speedKmh, 0, false, {
+      mapId: 'shuto_c1',
+      trafficSpeed: 'adaptive',
+      oncomingTraffic: true,
+      roadSplitsEnabled: true,
+      constructionZonesEnabled: true,
+    });
+    for (const npc of traffic.npcs) {
+      if (!prevIds.has(npc.id) && npc.z >= pz - 20 && npc.z <= pz + 510) {
+        assert.fail(`Runtime spawned NPC #${npc.id} inside visible front window at z=${npc.z.toFixed(1)} (player=${pz.toFixed(1)})`);
+      }
+    }
+    const visAhead = traffic.npcs.filter((n) => !n.isOncoming && n.z > pz && n.z <= pz + 490).length;
+    if (visAhead < minVisibleAhead) minVisibleAhead = visAhead;
+  }
+  assert.ok(minVisibleAhead >= 12, `Sustained 420 km/h boost must never starve ahead traffic (minVis=${minVisibleAhead})`);
 });
 
 

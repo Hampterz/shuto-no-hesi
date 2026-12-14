@@ -20,10 +20,14 @@ import {
 import {
   GLB_MODEL_SPECS,
   GlbLoadStateSnapshot,
+  GlbPrewarmProgress,
   getGlbModelLoadStatus,
+  getGlbPrewarmProgress,
   preloadGlbCarModel,
+  reloadAllCachedGlbModels,
   resolveGlbKeyForCar,
   subscribeGlbModelLoadStatus,
+  subscribeGlbPrewarmProgress,
 } from '../game/glbCarLoader';
 import {
   AERO_OPTIONS,
@@ -229,6 +233,8 @@ export const GaragePanel: React.FC<GaragePanelProps> = ({
   const [tab, setTab] = useState<GarageTab>('builder');
   const [builderSub, setBuilderSub] = useState<BuilderSubMenu>('chassis');
   const [tuningSub, setTuningSub] = useState<TuningSubMenu>('sliders');
+  const [modelProg, setModelProg] = useState<GlbPrewarmProgress>(() => getGlbPrewarmProgress());
+  useEffect(() => subscribeGlbPrewarmProgress(setModelProg), []);
   const activeGlbKey = resolveGlbKeyForCar(customization.model, 'racer');
   const [glbLoadState, setGlbLoadState] = useState<GlbLoadStateSnapshot>(() =>
     activeGlbKey
@@ -910,6 +916,44 @@ export const GaragePanel: React.FC<GaragePanelProps> = ({
                     </div>
                   </div>
                 </SettingTooltip>
+
+                {/* Device 3D Model Cache Reset / Reload */}
+                <SettingTooltip text="Deletes all locally saved 3D .glb car models on this device and re-downloads fresh copies.">
+                  <div className="bg-[#0e1525] border border-[#24324d] p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-pixel text-[6.5px] text-cyan-300">
+                          ON-DEVICE 3D MODEL CACHE
+                        </div>
+                        <div className="font-retro text-[12px] text-slate-400">
+                          {modelProg.active
+                            ? `Downloading ${modelProg.done}/${modelProg.total} (${modelProg.percent}%)`
+                            : `${modelProg.done}/${modelProg.total} models stored locally`}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={modelProg.active && modelProg.reloading}
+                        onClick={() => void reloadAllCachedGlbModels(() => true)}
+                        className="px-2.5 py-1.5 border border-cyan-400/70 bg-[#0d2238] hover:bg-[#133252] font-pixel text-[6px] text-cyan-100 flex items-center gap-1.5 disabled:opacity-50"
+                        data-testid="reload-models-btn"
+                      >
+                        <RotateCcw className={`w-3 h-3 ${modelProg.reloading ? 'animate-spin' : ''}`} />
+                        <span>
+                          {modelProg.reloading ? `RELOADING ${modelProg.percent}%` : 'RELOAD MODELS'}
+                        </span>
+                      </button>
+                    </div>
+                    {modelProg.active && (
+                      <div className="w-full h-1.5 bg-[#060911] border border-[#233252] overflow-hidden">
+                        <div
+                          className="h-full bg-cyan-400 transition-all duration-200"
+                          style={{ width: `${Math.max(4, modelProg.percent)}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </SettingTooltip>
               </div>
             )}
 
@@ -1470,6 +1514,44 @@ export const GaragePanel: React.FC<GaragePanelProps> = ({
                         </button>
                       ))}
                     </div>
+                  </div>
+                </SettingTooltip>
+
+                {/* Device 3D Model Cache Reset / Reload */}
+                <SettingTooltip text="Deletes all locally saved 3D .glb car models on this device and re-downloads fresh copies.">
+                  <div className="bg-[#0e1525] border border-[#24324d] p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-pixel text-[6.5px] text-cyan-300">
+                          ON-DEVICE 3D MODEL CACHE
+                        </div>
+                        <div className="font-retro text-[12px] text-slate-400">
+                          {modelProg.active
+                            ? `Downloading ${modelProg.done}/${modelProg.total} (${modelProg.percent}%)`
+                            : `${modelProg.done}/${modelProg.total} models stored locally`}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={modelProg.active && modelProg.reloading}
+                        onClick={() => void reloadAllCachedGlbModels(() => true)}
+                        className="px-2.5 py-1.5 border border-cyan-400/70 bg-[#0d2238] hover:bg-[#133252] font-pixel text-[6px] text-cyan-100 flex items-center gap-1.5 disabled:opacity-50"
+                        data-testid="reload-models-btn"
+                      >
+                        <RotateCcw className={`w-3 h-3 ${modelProg.reloading ? 'animate-spin' : ''}`} />
+                        <span>
+                          {modelProg.reloading ? `RELOADING ${modelProg.percent}%` : 'RELOAD MODELS'}
+                        </span>
+                      </button>
+                    </div>
+                    {modelProg.active && (
+                      <div className="w-full h-1.5 bg-[#060911] border border-[#233252] overflow-hidden">
+                        <div
+                          className="h-full bg-cyan-400 transition-all duration-200"
+                          style={{ width: `${Math.max(4, modelProg.percent)}%` }}
+                        />
+                      </div>
+                    )}
                   </div>
                 </SettingTooltip>
               </div>

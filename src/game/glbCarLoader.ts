@@ -1028,7 +1028,10 @@ async function writeGlbToDeviceStorage(
   }
 }
 
-async function fetchGlbArrayBufferCached(url: string): Promise<ArrayBuffer> {
+async function fetchGlbArrayBufferCached(
+  url: string,
+  opts?: { onSource?: (fromNetwork: boolean) => void; bypassCache?: boolean }
+): Promise<ArrayBuffer> {
   if (typeof window === 'undefined') {
     const res = await fetch(url, { credentials: 'same-origin', cache: 'default' });
     if (!res.ok) {
@@ -1043,20 +1046,28 @@ async function fetchGlbArrayBufferCached(url: string): Promise<ArrayBuffer> {
   const manifest = await getModelManifest();
   const expectedVersion = manifest[url] ?? '';
 
-  try {
-    const cachedBuf = await readGlbFromDeviceStorage(url, expectedVersion);
-    if (cachedBuf) {
-      validateGlbBuffer(cachedBuf);
-      return cachedBuf;
+  if (!opts?.bypassCache) {
+    try {
+      const cachedBuf = await readGlbFromDeviceStorage(url, expectedVersion);
+      if (cachedBuf) {
+        validateGlbBuffer(cachedBuf);
+        opts?.onSource?.(false);
+        return cachedBuf;
+      }
+    } catch {
+      // Corrupted cached entry -> fall through and re-download fresh copy
     }
-  } catch {
-    // Corrupted cached entry -> fall through and re-download fresh copy
   }
 
-  const fetchUrl = expectedVersion ? `${url}?v=${encodeURIComponent(expectedVersion)}` : url;
+  opts?.onSource?.(true);
+  const fetchUrl = expectedVersion
+    ? `${url}?v=${encodeURIComponent(expectedVersion)}`
+    : opts?.bypassCache
+      ? `${url}?v=${Date.now()}`
+      : url;
   const res = await fetch(fetchUrl, {
     credentials: 'same-origin',
-    cache: expectedVersion ? 'no-store' : 'default',
+    cache: 'no-store',
   });
   if (!res.ok) {
     const cType = res.headers.get('content-type') || 'unknown';
@@ -1064,32 +1075,177 @@ async function fetchGlbArrayBufferCached(url: string): Promise<ArrayBuffer> {
   }
   const arrayBuffer = await res.arrayBuffer();
   validateGlbBuffer(arrayBuffer);
-  void writeGlbToDeviceStorage(url, expectedVersion || 'v1', arrayBuffer);
+  await writeGlbToDeviceStorage(url, expectedVersion || 'v1', arrayBuffer);
   return arrayBuffer;
 }
 
+export interface GlbPrewarmProgress {
+  active: boolean;
+  done: number;
+  total: number;
+  networkDownloads: number;
+  currentLabel: string;
+  percent: number;
+  reloading: boolean;
+}
+
+const prewarmSpecs = Array.from(
+  new Map(Object.values(GLB_MODEL_SPECS).map((s) => [s.url, s])).values()
+);
+let prewarmProgress: GlbPrewarmProgress = {
+  active: false,
+  done: 0,
+  total: prewarmSpecs.length,
+  networkDownloads: 0,
+  currentLabel: '',
+  percent: 0,
+  reloading: false,
+};
+const prewarmListeners = new Set<(snap: GlbPrewarmProgress) => void>();
+
+function emitPrewarmProgress(): void {
+  const snap = { ...prewarmProgress };
+  for (const cb of prewarmListeners) {
+    cb(snap);
+  }
+}
+
+export function getGlbPrewarmProgress(): GlbPrewarmProgress {
+  return { ...prewarmProgress };
+}
+
+export function subscribeGlbPrewarmProgress(
+  listener: (snap: GlbPrewarmProgress) => void
+): () => void {
+  prewarmListeners.add(listener);
+  listener(getGlbPrewarmProgress());
+  return () => {
+    prewarmListeners.delete(listener);
+  };
+}
+
+let prewarmRunToken = 0;
 let prewarmStarted = false;
 /**
  * Quietly caches all 11 GLB models into device IndexedDB/CacheStorage one-by-one while on menus,
  * pausing immediately whenever the player enters a live race so slow Wi-Fi gameplay never stalls.
  */
-export function startBackgroundGlbDeviceCache(canContinue: () => boolean): void {
-  if (prewarmStarted || typeof window === 'undefined') return;
+export function startBackgroundGlbDeviceCache(
+  canContinue: () => boolean,
+  forceReload: boolean = false
+): void {
+  if (typeof window === 'undefined') return;
+  if (prewarmStarted && !forceReload) return;
   prewarmStarted = true;
-  const uniqueUrls = Array.from(new Set(Object.values(GLB_MODEL_SPECS).map((s) => s.url)));
+  const runToken = ++prewarmRunToken;
+  prewarmProgress = {
+    active: true,
+    done: 0,
+    total: prewarmSpecs.length,
+    networkDownloads: forceReload ? 1 : 0,
+    currentLabel: prewarmSpecs[0]?.label ?? '',
+    percent: 0,
+    reloading: forceReload,
+  };
+  emitPrewarmProgress();
+
   (async () => {
-    for (const url of uniqueUrls) {
+    let doneCount = 0;
+    let netCount = forceReload ? 1 : 0;
+    for (const spec of prewarmSpecs) {
+      if (runToken !== prewarmRunToken) return;
       while (!canContinue()) {
-        await new Promise((r) => window.setTimeout(r, 1500));
+        if (runToken !== prewarmRunToken) return;
+        await new Promise((r) => window.setTimeout(r, 1200));
       }
+      prewarmProgress = {
+        active: true,
+        done: doneCount,
+        total: prewarmSpecs.length,
+        networkDownloads: netCount,
+        currentLabel: spec.label,
+        percent: Math.round((doneCount / Math.max(1, prewarmSpecs.length)) * 100),
+        reloading: forceReload,
+      };
+      emitPrewarmProgress();
       try {
-        await fetchGlbArrayBufferCached(url);
+        await fetchGlbArrayBufferCached(spec.url, {
+          bypassCache: forceReload,
+          onSource: (fromNet) => {
+            if (fromNet) {
+              netCount += 1;
+              prewarmProgress = {
+                ...prewarmProgress,
+                networkDownloads: netCount,
+              };
+              emitPrewarmProgress();
+            }
+          },
+        });
       } catch {
         // Skip failed prewarm silently
       }
-      await new Promise((r) => window.setTimeout(r, 250));
+      if (runToken !== prewarmRunToken) return;
+      doneCount += 1;
+      prewarmProgress = {
+        active: doneCount < prewarmSpecs.length,
+        done: doneCount,
+        total: prewarmSpecs.length,
+        networkDownloads: netCount,
+        currentLabel: doneCount < prewarmSpecs.length ? spec.label : 'READY',
+        percent: Math.round((doneCount / Math.max(1, prewarmSpecs.length)) * 100),
+        reloading: forceReload && doneCount < prewarmSpecs.length,
+      };
+      emitPrewarmProgress();
+      await new Promise((r) => window.setTimeout(r, 150));
     }
+    prewarmProgress = {
+      active: false,
+      done: prewarmSpecs.length,
+      total: prewarmSpecs.length,
+      networkDownloads: netCount,
+      currentLabel: 'READY',
+      percent: 100,
+      reloading: false,
+    };
+    emitPrewarmProgress();
   })();
+}
+
+/**
+ * Deletes all locally cached .glb models (IndexedDB + CacheStorage + manifest cache)
+ * and immediately re-downloads every model fresh with live progress updates.
+ */
+export async function reloadAllCachedGlbModels(
+  canContinue: () => boolean = () => true
+): Promise<void> {
+  if (typeof window === 'undefined') return;
+  prewarmRunToken += 1;
+  manifestPromise = null;
+
+  const db = await openGlbIdb();
+  if (db) {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(GLB_IDB_STORE, 'readwrite');
+        tx.objectStore(GLB_IDB_STORE).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  if (typeof caches !== 'undefined') {
+    try {
+      await caches.delete(GLB_CACHE_STORAGE_NAME);
+    } catch {
+      // Ignore
+    }
+  }
+
+  startBackgroundGlbDeviceCache(canContinue, true);
 }
 
 async function fetchAndParseGlb(url: string): Promise<{

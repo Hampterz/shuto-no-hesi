@@ -24,8 +24,10 @@ import {
   SmokeCloudZone,
   SpikeStripHazard,
   SyncedNpcPacket,
+  SyncedNpcTuple,
   createDefaultCustomization,
   laneToX,
+  packNpcTuple,
 } from './src/game/types';
 import {
   clampCarOutsideRoadHazards,
@@ -202,6 +204,7 @@ interface RoomState {
   krillionNextAtSec: number;
   krillionRoundCounter: number;
   trafficBroadcastTick?: number;
+  missedTrafficCids?: Set<string>;
   createdAt: number;
 }
 
@@ -870,38 +873,40 @@ function reconcileRoomBotsAndRoles(
   }
 }
 
-function serializeTrafficPackets(traffic: TrafficManagerState): SyncedNpcPacket[] {
+function serializeTrafficPackets(traffic: TrafficManagerState): SyncedNpcTuple[] {
   return serializeTrafficPacketsList(traffic.npcs);
 }
 
-function serializeTrafficPacketsForZ(traffic: TrafficManagerState, viewerZ: number): SyncedNpcPacket[] {
-  const minZ = viewerZ - 200;
-  const maxZ = viewerZ + 650;
+function serializeTrafficPacketsForZ(traffic: TrafficManagerState, viewerZ: number): SyncedNpcTuple[] {
+  const minZ = viewerZ - 210;
+  const maxZ = viewerZ + 960;
   return serializeTrafficPacketsList(traffic.npcs.filter((n) => n.z >= minZ && n.z <= maxZ));
 }
 
-function serializeTrafficPacketsList(npcs: TrafficManagerState['npcs']): SyncedNpcPacket[] {
-  return npcs.map((n) => ({
-    id: n.id,
-    type: n.type,
-    specSeed: n.spec.seed,
-    lane: n.lane,
-    targetLane: n.targetLane,
-    x: Math.round(n.x * 100) / 100,
-    z: Math.round(n.z * 100) / 100,
-    speedKmh: Math.round(n.speedKmh * 10) / 10,
-    isBraking: n.isBraking,
-    signalDir: n.signalDir,
-    yaw: Math.round(n.yaw * 1000) / 1000,
-    driverKind: n.driverKind,
-    isOncoming: Boolean(n.isOncoming),
-    crashVx: n.crashVx ? Math.round(n.crashVx * 100) / 100 : 0,
-    crashYawVel: n.crashYawVel ? Math.round(n.crashYawVel * 100) / 100 : 0,
-    crashSpinTimer: n.crashSpinTimer ? Math.round(n.crashSpinTimer * 100) / 100 : 0,
-    crashHazardTimer: n.crashHazardTimer ? Math.round(n.crashHazardTimer * 100) / 100 : 0,
-    tunnelJackknife: Boolean(n.tunnelJackknife),
-    isRoadblock: Boolean(n.isRoadblock),
-  }));
+function serializeTrafficPacketsList(npcs: TrafficManagerState['npcs']): SyncedNpcTuple[] {
+  return npcs.map((n) =>
+    packNpcTuple({
+      id: n.id,
+      type: n.type,
+      specSeed: n.spec.seed,
+      lane: n.lane,
+      targetLane: n.targetLane,
+      x: n.x,
+      z: n.z,
+      speedKmh: n.speedKmh,
+      isBraking: n.isBraking,
+      signalDir: n.signalDir,
+      yaw: n.yaw,
+      driverKind: n.driverKind,
+      isOncoming: Boolean(n.isOncoming),
+      crashVx: n.crashVx,
+      crashYawVel: n.crashYawVel,
+      crashSpinTimer: n.crashSpinTimer,
+      crashHazardTimer: n.crashHazardTimer,
+      tunnelJackknife: Boolean(n.tunnelJackknife),
+      isRoadblock: Boolean(n.isRoadblock),
+    })
+  );
 }
 
 function serializeRacer(r: RacerRecord, room: RoomState, now: number, forceCustom: boolean = false) {
@@ -2102,24 +2107,37 @@ setInterval(() => {
         racers: Array.from(room.racers.values()).map((r) => serializeRacer(r, room, now, false)),
       };
 
-      if (!includeTraffic) {
+      if (!includeTraffic && !(room.missedTrafficCids && room.missedTrafficCids.size > 0)) {
         const str = JSON.stringify(baseStatePayload);
         for (const ws of room.clients.values()) {
-          if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= 96_000) {
+          if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount <= 160_000) {
             ws.send(str);
           }
         }
       } else {
+        let baseStr: string | null = null;
+        if (!room.missedTrafficCids) room.missedTrafficCids = new Set();
         for (const [cid, ws] of room.clients.entries()) {
-          if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > 96_000) continue;
-          const viewerRacer = room.racers.get(cid);
-          const viewerZ = viewerRacer ? viewerRacer.z : 0;
-          ws.send(
-            JSON.stringify({
-              ...baseStatePayload,
-              traffic: serializeTrafficPacketsForZ(room.traffic, viewerZ),
-            })
-          );
+          if (ws.readyState !== WebSocket.OPEN) continue;
+          const wantsTraffic = includeTraffic || room.missedTrafficCids.has(cid);
+          if (wantsTraffic) {
+            if (ws.bufferedAmount > 160_000) {
+              room.missedTrafficCids.add(cid);
+              continue;
+            }
+            room.missedTrafficCids.delete(cid);
+            const viewerRacer = room.racers.get(cid);
+            const viewerZ = viewerRacer ? viewerRacer.z : 0;
+            ws.send(
+              JSON.stringify({
+                ...baseStatePayload,
+                traffic: serializeTrafficPacketsForZ(room.traffic, viewerZ),
+              })
+            );
+          } else if (ws.bufferedAmount <= 160_000) {
+            if (!baseStr) baseStr = JSON.stringify(baseStatePayload);
+            ws.send(baseStr);
+          }
         }
       }
     }
@@ -2754,7 +2772,13 @@ async function startServer() {
   });
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: {
+      zlibDeflateOptions: { level: 1 },
+      threshold: 512,
+    },
+  });
   const aliveMap = new WeakMap<WebSocket, boolean>();
 
   // Keep WebSocket connections alive across proxies/tunnels & prune dead sockets cleanly

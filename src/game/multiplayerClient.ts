@@ -13,8 +13,10 @@ import {
   SmokeCloudZone,
   SpikeStripHazard,
   SyncedNpcPacket,
+  SyncedNpcTuple,
   TrafficDensity,
   WeatherPreset,
+  unpackNpcTuple,
 } from './types';
 
 export interface RoomEventMessage {
@@ -285,7 +287,8 @@ export class MultiplayerClient {
               this.callbacks.onRacersUpdate(merged);
             }
             if (Array.isArray(msg.traffic)) {
-              this.callbacks.onTrafficUpdate?.(msg.traffic as SyncedNpcPacket[]);
+              const rows = msg.traffic as Array<SyncedNpcTuple | SyncedNpcPacket>;
+              this.callbacks.onTrafficUpdate?.(rows.map(unpackNpcTuple));
             }
             this.callbacks.onWelcome({
               clientId: this.clientId,
@@ -316,7 +319,9 @@ export class MultiplayerClient {
             const mergedRacers = Array.isArray(msg.racers)
               ? this.mergeCachedRacers(msg.racers as RemoteRacerState[])
               : [];
-            const trafficList = Array.isArray(msg.traffic) ? (msg.traffic as SyncedNpcPacket[]) : [];
+            const trafficList = Array.isArray(msg.traffic)
+              ? (msg.traffic as Array<SyncedNpcTuple | SyncedNpcPacket>).map(unpackNpcTuple)
+              : [];
             if (mergedRacers.length > 0) {
               this.callbacks.onRacersUpdate(mergedRacers);
             }
@@ -409,7 +414,8 @@ export class MultiplayerClient {
               this.callbacks.onRacersUpdate(merged);
             }
             if (Array.isArray(msg.traffic)) {
-              this.callbacks.onTrafficUpdate?.(msg.traffic as SyncedNpcPacket[]);
+              const rows = msg.traffic as Array<SyncedNpcTuple | SyncedNpcPacket>;
+              this.callbacks.onTrafficUpdate?.(rows.map(unpackNpcTuple));
             }
             if (msg.settings) {
               this.callbacks.onSettingsUpdate?.(msg.settings as RoomSettings, String(msg.hostId || ''));

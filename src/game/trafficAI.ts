@@ -136,10 +136,14 @@ export function oncomingLaneToX(lane: number): number {
   return lane <= -2 ? -16.2 : -12.6;
 }
 
-function isInsideAnyHumanFrontWindow(z: number, anchors: number[]): boolean {
+function isInsideAnyHumanFrontWindow(
+  z: number,
+  anchors: number[],
+  frontHorizon: number = 175
+): boolean {
   for (let i = 0; i < anchors.length; i++) {
     const az = anchors[i];
-    if (z >= az - 14 && z <= az + 175) {
+    if (z >= az - 24 && z <= az + frontHorizon) {
       return true;
     }
   }
@@ -162,6 +166,8 @@ export interface TrafficManagerState {
   nextSpawnCursorZ: number;
   /** Shifting open weave lane so traffic pockets form dynamic diagonal S-chicanes instead of obvious straight runways! */
   openWeaveLane?: number;
+  /** True once `seedInitialTraffic` has populated the launch corridor so runtime spawns stay beyond visual draw horizon. */
+  hasSeeded?: boolean;
 }
 
 export function createTrafficState(): TrafficManagerState {
@@ -172,6 +178,7 @@ export function createTrafficState(): TrafficManagerState {
     wavePhase: 0,
     nextSpawnCursorZ: 90,
     openWeaveLane: 2,
+    hasSeeded: false,
   };
 }
 
@@ -626,6 +633,7 @@ interface PocketSpawnParams {
   rand: RandFn;
   rawAnchors: number[];
   avoidCenterNearLaunch?: number;
+  frontHorizon?: number;
   maxToSpawn: number;
 }
 
@@ -641,6 +649,7 @@ function spawnWeavePocketAt(params: PocketSpawnParams): number {
     rand,
     rawAnchors,
     avoidCenterNearLaunch,
+    frontHorizon = 175,
     maxToSpawn,
   } = params;
   if (maxToSpawn <= 0) return 0;
@@ -673,7 +682,7 @@ function spawnWeavePocketAt(params: PocketSpawnParams): number {
       for (const lane of shuffled) {
         if (
           !isLaneBlockedByRoadHazard(lane, candZ, 85, mapId, hazardOpts) &&
-          !isInsideAnyHumanFrontWindow(candZ, rawAnchors) &&
+          !isInsideAnyHumanFrontWindow(candZ, rawAnchors, frontHorizon) &&
           !hasUnpassableWallRisk(traffic.npcs, lane, candZ, minLane, maxLane, undefined, 29, mapId, hazardOpts) &&
           isLaneClearAtZ(traffic.npcs, lane, candZ, 30)
         ) {
@@ -750,7 +759,7 @@ function spawnWeavePocketAt(params: PocketSpawnParams): number {
     const carZ = spawnZ + staggerZ;
     if (
       !isLaneBlockedByRoadHazard(lane, carZ, 85, mapId, hazardOpts) &&
-      !isInsideAnyHumanFrontWindow(carZ, rawAnchors) &&
+      !isInsideAnyHumanFrontWindow(carZ, rawAnchors, frontHorizon) &&
       !hasUnpassableWallRisk(
         traffic.npcs,
         lane,
@@ -803,10 +812,12 @@ export function seedInitialTraffic(
   spawnNpcAt(traffic, 1, playerZ + 96, 'muscle_classic', rand, mapId, speedPreset, effectiveOpts);
   spawnNpcAt(traffic, 3, playerZ + 118, 'kei_truck', rand, mapId, speedPreset, effectiveOpts);
 
+  traffic.hasSeeded = true;
   let cursorZ = playerZ + 136;
   let mainCount = traffic.npcs.length;
   let pocketsPlaced = 0;
-  while (cursorZ < playerZ + 560 && mainCount < profile.maxNpcs) {
+  const maxInitialMain = Math.round(profile.maxNpcs * 1.48);
+  while (cursorZ < playerZ + 920 && mainCount < maxInitialMain) {
     const added = spawnWeavePocketAt({
       traffic,
       spawnZ: cursorZ,
@@ -818,7 +829,7 @@ export function seedInitialTraffic(
       rand,
       rawAnchors: [],
       avoidCenterNearLaunch: playerZ + 145,
-      maxToSpawn: profile.maxNpcs - mainCount,
+      maxToSpawn: maxInitialMain - mainCount,
     });
     mainCount += added;
     pocketsPlaced++;
@@ -832,11 +843,11 @@ export function seedInitialTraffic(
   // Immediately populate staggered oncoming highway traffic right from launch when Oncoming is ON!
   if (oncomingTraffic) {
     const targetInitialOncoming =
-      density === 'light' ? 10 : density === 'midnight_jam' ? 18 : density === 'rush_hour' ? 15 : 13;
+      density === 'light' ? 14 : density === 'midnight_jam' ? 25 : density === 'rush_hour' ? 21 : 18;
     let oncZ = playerZ + 92;
     let oncCount = 0;
     let lastLane: -1 | -2 = -1;
-    while (oncZ < playerZ + 560 && oncCount < targetInitialOncoming) {
+    while (oncZ < playerZ + 920 && oncCount < targetInitialOncoming) {
       const lane: -1 | -2 = rand() < 0.72 ? (lastLane === -1 ? -2 : -1) : lastLane;
       const otherLane: -1 | -2 = lane === -1 ? -2 : -1;
       if (
@@ -852,7 +863,7 @@ export function seedInitialTraffic(
   }
 
   traffic.lastSpawnZ = playerZ;
-  traffic.nextSpawnCursorZ = Math.max(cursorZ, playerZ + 260);
+  traffic.nextSpawnCursorZ = Math.max(cursorZ, playerZ + 530);
 }
 
 export interface TrafficStepResult {
@@ -919,15 +930,18 @@ export function stepTrafficAI(
   const maxAnchorZ = Math.max(...rawAnchors);
 
   // Give every human cluster full main-direction traffic capacity, independent of oncoming count!
+  const isSeededRun = Boolean(traffic.hasSeeded);
+  const horizonCapMult = isSeededRun ? 1.48 : 1.0;
+  const frontSpawnGuard = isSeededRun ? 515 : 175;
   const clusterCapBoost = Math.min(4, clusters.length);
   const dynamicMaxMainNpcs = Math.min(
-    130,
-    Math.round(profile.maxNpcs * presetMaxMult * scale * waveMod * clusterCapBoost)
+    isSeededRun ? 190 : 130,
+    Math.round(profile.maxNpcs * presetMaxMult * scale * waveMod * clusterCapBoost * horizonCapMult)
   );
 
   const oncomingEnabled = Boolean(options?.oncomingTraffic);
 
-  // 1. Keep NPCs alive around EVERY human anchor (extending out to +680m ahead, -135m behind)
+  // 1. Keep NPCs alive around EVERY human anchor (extending out to +980m ahead so cars never despawn in sight!)
   for (let i = traffic.npcs.length - 1; i >= 0; i--) {
     const npc = traffic.npcs[i];
     if (npc.isOncoming && !oncomingEnabled) {
@@ -937,7 +951,7 @@ export function stepTrafficAI(
     let nearAnyHuman = false;
     for (let h = 0; h < rawAnchors.length; h++) {
       const az = rawAnchors[h];
-      if (npc.z >= az - 135 && npc.z <= az + 680) {
+      if (npc.z >= az - 210 && npc.z <= az + 980) {
         nearAnyHuman = true;
         break;
       }
@@ -954,10 +968,13 @@ export function stepTrafficAI(
     }
   }
 
-  // 2. Gap-Filling Multi-Cluster Horizon Spawner ([anchorZ + 185 .. anchorZ + 620])
-  // Scans for under-populated slices so fast driving NEVER hits giant empty dead zones,
-  // while leaving crisp weave gaps and balancing BOTH split sides in JCT forks!
-  const perClusterTarget = Math.max(16, Math.round(dynamicMaxMainNpcs / Math.max(1, clusters.length)));
+  // 2. Gap-Filling Multi-Cluster Horizon Spawner:
+  // Once seeded, ALWAYS spawn strictly beyond camera max draw distance ([anchorZ + 525 .. anchorZ + 940])
+  // so traffic NEVER visibly pops into existence or spawns on top of players even at 400+ km/h!
+  const perClusterTarget = Math.max(
+    isSeededRun ? 24 : 16,
+    Math.round(dynamicMaxMainNpcs / Math.max(1, clusters.length))
+  );
   const sliceStepBase =
     (profile.spawnIntervalMin + profile.spawnIntervalMax) *
     0.5 /
@@ -965,8 +982,8 @@ export function stepTrafficAI(
 
   for (let c = 0; c < clusters.length; c++) {
     const anchorZ = clusters[c];
-    const hMin = anchorZ + 185;
-    const hMax = anchorZ + 620;
+    const hMin = anchorZ + (isSeededRun ? 525 : 185);
+    const hMax = anchorZ + (isSeededRun ? 940 : 620);
 
     let aheadCount = 0;
     for (let i = 0; i < traffic.npcs.length; i++) {
@@ -983,7 +1000,7 @@ export function stepTrafficAI(
 
     let scanZ = hMin + rand() * 14;
     let pocketsScanned = 0;
-    let maxSlices = 22;
+    let maxSlices = isSeededRun ? 38 : 22;
     while (
       aheadCount < perClusterTarget &&
       mainNpcCount < dynamicMaxMainNpcs &&
@@ -1015,6 +1032,7 @@ export function stepTrafficAI(
           hazardOpts,
           rand,
           rawAnchors,
+          frontHorizon: frontSpawnGuard,
           maxToSpawn: remaining,
         });
         aheadCount += added;
@@ -1031,11 +1049,47 @@ export function stepTrafficAI(
     if (c === clusters.length - 1) {
       traffic.nextSpawnCursorZ = Math.max(hMin, scanZ);
     }
+
+    // 2A-Rear. Trailing Traffic Spawner: when a player stops or slows down, spawn incoming cars
+    // behind [anchorZ - 160 .. anchorZ - 95] so highway traffic keeps approaching from behind
+    // instead of leaving an empty highway behind a stopped car (Solo & Multiplayer)!
+    let trailingCount = 0;
+    for (let i = 0; i < traffic.npcs.length; i++) {
+      const npc = traffic.npcs[i];
+      if (npc.isOncoming || npc.isRoadblock) continue;
+      if (npc.z >= anchorZ - 165 && npc.z <= anchorZ + 15) {
+        trailingCount++;
+      }
+    }
+    const desiredTrailing = density === 'light' ? 2 : density === 'midnight_jam' ? 4 : 3;
+    if (trailingCount < desiredTrailing && mainNpcCount < dynamicMaxMainNpcs) {
+      for (let tTry = 0; tTry < 2 && trailingCount < desiredTrailing && mainNpcCount < dynamicMaxMainNpcs; tTry++) {
+        const rearZ = anchorZ - 110 - rand() * 50;
+        const [rMinLane, rMaxLane] = getSafeLaneRangeAtZ(rearZ, 70, mapId, hazardOpts);
+        const rLane = rMinLane + Math.floor(rand() * Math.max(1, rMaxLane - rMinLane + 1));
+        const safeBehindPlayer = !rawAnchors.some((az) => Math.abs(rearZ - az) < 42);
+        if (
+          safeBehindPlayer &&
+          !isLaneBlockedByRoadHazard(rLane, rearZ, 80, mapId, hazardOpts) &&
+          !hasUnpassableWallRisk(traffic.npcs, rLane, rearZ, rMinLane, rMaxLane, undefined, 22, mapId, hazardOpts) &&
+          isLaneClearAtZ(traffic.npcs, rLane, rearZ, 24)
+        ) {
+          const pickedType = pickProceduralNpcType(rLane, rMinLane, rMaxLane, rand);
+          const finalType =
+            isHeavyVehicle(pickedType) && hasAdjacentHeavyConflict(traffic.npcs, rLane, rearZ, 30)
+              ? 'sedan'
+              : pickedType;
+          spawnNpcAt(traffic, rLane, rearZ, finalType, rand, mapId, speedPreset, hazardOpts);
+          trailingCount++;
+          mainNpcCount++;
+        }
+      }
+    }
   }
 
   // 2B. Dedicated 2-Lane Oncoming Highway Spawner (never steals main-lane traffic budget!)
   if (oncomingEnabled) {
-    const oncomingPerCluster =
+    const baseOnc =
       density === 'light'
         ? 10
         : density === 'midnight_jam'
@@ -1045,29 +1099,32 @@ export function stepTrafficAI(
             : density === 'adaptive'
               ? 16
               : 14;
+    const oncomingPerCluster = isSeededRun ? Math.round(baseOnc * 1.4) : baseOnc;
     const sameLaneClear = density === 'light' ? 30 : density === 'midnight_jam' ? 21 : 24;
     const otherLaneClear = 16;
 
     for (let c = 0; c < clusters.length; c++) {
       const anchorZ = clusters[c];
+      const oncMinZ = anchorZ + (isSeededRun ? 530 : 225);
+      const oncMaxZ = anchorZ + (isSeededRun ? 950 : 620);
       let oncomingAhead = 0;
       for (let i = 0; i < traffic.npcs.length; i++) {
         const npc = traffic.npcs[i];
-        if (npc.isOncoming && npc.z >= anchorZ - 15 && npc.z <= anchorZ + 620) {
+        if (npc.isOncoming && npc.z >= anchorZ - 15 && npc.z <= oncMaxZ) {
           oncomingAhead++;
         }
       }
 
-      const maxTries = oncomingAhead < 6 ? 18 : 12;
+      const maxTries = oncomingAhead < 6 ? 24 : 14;
       let tries = 0;
       while (oncomingAhead < oncomingPerCluster && tries < maxTries) {
         tries++;
-        const candZ = anchorZ + 225 + rand() * 385;
+        const candZ = oncMinZ + rand() * (oncMaxZ - oncMinZ - 10);
         const candLane: -1 | -2 = rand() < 0.5 ? -1 : -2;
         const otherLane: -1 | -2 = candLane === -1 ? -2 : -1;
         const clearSame = isLaneClearAtZ(traffic.npcs, candLane, candZ, sameLaneClear, undefined, true);
         const clearOther = isLaneClearAtZ(traffic.npcs, otherLane, candZ, otherLaneClear, undefined, true);
-        if (!isInsideAnyHumanFrontWindow(candZ, rawAnchors) && clearSame && clearOther) {
+        if (!isInsideAnyHumanFrontWindow(candZ, rawAnchors, frontSpawnGuard) && clearSame && clearOther) {
           spawnOncomingNpcAt(traffic, candLane, candZ, rand, speedPreset);
           oncomingAhead++;
         }
@@ -1240,10 +1297,9 @@ export function stepTrafficAI(
         distAheadOfPlayer < 76 &&
         Math.abs(npc.x - playerX) < 2.25;
       if (playerChargingHeadOn) {
-        // Nudge slightly away from player toward lane shoulder/edge & flash brakes/hazards
+        // Nudge slightly away from player toward lane shoulder/edge & brake without flashing crash hazards
         const awayDir = npc.x >= playerX ? 1 : -1;
         panicOffsetX = awayDir * 0.44;
-        npc.crashHazardTimer = Math.max(npc.crashHazardTimer ?? 0, 0.35);
       }
 
       const rawTargetX =
@@ -1435,35 +1491,36 @@ export function stepTrafficAI(
       : 0;
     const kinematicStopDist =
       aheadIsPlayerObstacle || aheadIsJam || aheadSpeedKmh < 45
-        ? (closingMps * closingMps) / 24 + 14
+        ? (closingMps * closingMps) / 26 + 5.5
         : 0;
     const safeGap = Math.max(
-      ((aheadIsJam ? 36 : isStreetRacer ? 20 : 15) + npc.speedKmh * 0.15) * headwayFactor,
+      ((aheadIsJam ? 14 : isStreetRacer ? 13 : 11) + npc.speedKmh * 0.14) * headwayFactor,
       kinematicStopDist
     );
 
     if (hasBlockerAhead && aheadDist < safeGap) {
-      if ((aheadIsJam || aheadSpeedKmh < 35) && aheadDist < 34) {
-        npc.crashHazardTimer = Math.max(npc.crashHazardTimer ?? 0, 1.8);
-      }
-      const emergencyReact = aheadIsPlayerObstacle || aheadIsJam || aheadSpeedKmh < 45 || aheadDist < 20;
-      if ((npc.brakeReactionTimer ?? 0) <= 0 && !npc.isBraking && aheadDist > 10 && !emergencyReact) {
+      const emergencyReact = aheadIsPlayerObstacle || aheadIsJam || aheadSpeedKmh < 45 || aheadDist < 12;
+      if ((npc.brakeReactionTimer ?? 0) <= 0 && !npc.isBraking && aheadDist > 8 && !emergencyReact) {
         // Brief human perception delay (0.12..0.32s) before brake lights snap on
         npc.brakeReactionTimer = 0.12 + ((npc.id * 17) % 10) * 0.020;
       }
-      if ((npc.brakeReactionTimer ?? 0) > 0 && aheadDist > 8.5 && !emergencyReact) {
+      if ((npc.brakeReactionTimer ?? 0) > 0 && aheadDist > 6.5 && !emergencyReact) {
         npc.brakeReactionTimer = Math.max(0, (npc.brakeReactionTimer ?? 0) - clampedDt);
       } else {
         const minAllowedSpd = aheadIsPlayerObstacle || aheadSpeedKmh < 38 ? 0 : 38;
         let targetSpeed: number;
-        if (aheadDist < 5.0) {
-          targetSpeed = Math.max(minAllowedSpd, Math.min(aheadSpeedKmh, aheadSpeedKmh * 0.45 - 8));
-        } else if (aheadDist < 13.0 && aheadSpeedKmh < 16) {
-          targetSpeed = 0;
+        if (aheadSpeedKmh < 26) {
+          // Kinematic pull-up curve: approaches smoothly to ~2.4m behind stopped car instead of parking 18m back!
+          const remainingStopDist = Math.max(0, aheadDist - 2.4);
+          const safeApproachKmh =
+            aheadDist <= 2.45 ? 0 : Math.min(npc.baseSpeedKmh, Math.sqrt(remainingStopDist * 9.5) * 3.6);
+          targetSpeed = aheadDist <= 2.45 ? 0 : Math.max(aheadSpeedKmh * 0.85, safeApproachKmh);
+        } else if (aheadDist < 5.0) {
+          targetSpeed = Math.max(minAllowedSpd, Math.min(aheadSpeedKmh, aheadSpeedKmh * 0.55 - 4));
         } else {
           targetSpeed = Math.max(
             minAllowedSpd,
-            aheadSpeedKmh - (aheadDist < 10 ? 16 : aheadIsPlayerObstacle || aheadIsJam ? 5 : 2.5)
+            aheadSpeedKmh - (aheadDist < 8 ? 10 : aheadIsPlayerObstacle || aheadIsJam ? 4 : 2.5)
           );
         }
         if (npc.speedKmh > targetSpeed + 0.5) {
@@ -1476,10 +1533,14 @@ export function stepTrafficAI(
               : 38 + (mergeAggression - 0.8) * 16;
           npc.speedKmh = Math.max(targetSpeed, npc.speedKmh - baseDecel * clampedDt);
         } else {
-          npc.speedKmh = Math.min(npc.speedKmh, targetSpeed);
-          npc.isBraking = aheadDist < 12 || aheadIsJam || aheadIsPlayerObstacle;
+          if (aheadSpeedKmh < 26 && aheadDist > 3.2 && targetSpeed > npc.speedKmh) {
+            npc.speedKmh = Math.min(targetSpeed, npc.speedKmh + 16 * clampedDt);
+          } else {
+            npc.speedKmh = Math.min(npc.speedKmh, targetSpeed);
+          }
+          npc.isBraking = aheadDist < 9 || aheadSpeedKmh < 26 || aheadIsPlayerObstacle;
         }
-        if (aheadSpeedKmh <= 2 && aheadDist < 4.5 && npc.speedKmh < 3.5) {
+        if (aheadSpeedKmh <= 2 && aheadDist <= 3.0 && npc.speedKmh < 3.5) {
           npc.speedKmh = 0;
           npc.isBraking = true;
         }
@@ -1517,7 +1578,19 @@ export function stepTrafficAI(
           candidates[1] = tmp;
         }
         for (const cand of candidates) {
+          const candForwardBlocked =
+            canEvasiveSwerve &&
+            traffic.npcs.some(
+              (other) =>
+                other.id !== npc.id &&
+                !other.isOncoming &&
+                (other.lane === cand || other.targetLane === cand) &&
+                other.z >= npc.z - 6 &&
+                other.z <= npc.z + aheadDist + 16 &&
+                other.speedKmh < Math.max(45, npc.speedKmh * 0.72)
+            );
           if (
+            !candForwardBlocked &&
             !hasUnpassableWallRisk(traffic.npcs, cand, npc.z, safeMinLane, safeMaxLane, npc.id, 17, mapId, hazardOpts) &&
             isLaneClearAtZ(traffic.npcs, cand, npc.z, isStreetRacer || canEvasiveSwerve ? 15 : 21, npc.id) &&
             isLaneClearOfObstacles(playerObstacles, cand, npc.z, 18)
@@ -2068,9 +2141,16 @@ export function reconcileSyncedTraffic(
           prev.x = p.x;
           prev.yaw = p.yaw;
         } else {
-          const corrZ = Math.max(-maxCorrZ, Math.min(maxCorrZ, zErr * blendPos));
-          // Never allow tiny network jitter to pull a moving car backward against its direction of travel!
-          prev.z = p.isOncoming ? Math.min(prev.z, predZ + corrZ) : Math.max(prev.z, predZ + corrZ);
+          // If local prediction is slightly ahead (zErr negative in travel dir), ease speed smoothly
+          // instead of hard-clamping deltaZ to 0 (prevents stop-start micro-rubberbanding!)
+          const alignedErr = dirSign * zErr;
+          if (alignedErr < 0 && alignedErr > -14) {
+            const paceScale = Math.max(0.65, 1 + alignedErr / 24);
+            prev.z += dirSign * prev.speedKmh * HIGHWAY_CONFIG.KMH_TO_MPS * clampedDt * paceScale;
+          } else {
+            const corrZ = Math.max(-maxCorrZ, Math.min(maxCorrZ, zErr * blendPos));
+            prev.z = p.isOncoming ? Math.min(prev.z, predZ + corrZ) : Math.max(prev.z, predZ + corrZ);
+          }
           const xErr = p.x - prev.x;
           prev.x += Math.max(-maxCorrX, Math.min(maxCorrX, xErr * blendPos));
           prev.yaw += (p.yaw - prev.yaw) * blendRot;

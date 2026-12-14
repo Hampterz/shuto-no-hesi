@@ -2629,15 +2629,23 @@ export default function App() {
               krillionBuffSecRef.current > 0 ? 1.16 : krillionPenaltySecRef.current > 0 ? 0.82 : 1.0,
           });
 
-          // Use server-authoritative shared traffic when connected on Wi-Fi (with 6.5s slow-Wi-Fi dead-reckoning buffer)
+          // Use server-authoritative shared traffic in MP; fall back seamlessly to local traffic if stalled or ahead of stale packets
+          const syncAgeMs = now - lastSyncedTrafficAtRef.current;
+          const packetAgeSec = Math.max(0, syncAgeMs / 1000);
+          const hasAheadSyncedCar =
+            syncAgeMs < 950 ||
+            syncedTrafficRef.current.some(
+              (p) => !p.isOncoming && p.z + (p.speedKmh / 3.6) * Math.min(2.4, packetAgeSec) > player.z + 15
+            );
           const hasFreshServerTraffic =
+            !isSoloRoomRef.current &&
             wsConnectedRef.current &&
             syncedTrafficRef.current.length > 0 &&
-            now - lastSyncedTrafficAtRef.current < 6500;
+            syncAgeMs < 2600 &&
+            hasAheadSyncedCar;
 
           let yieldedNpcs: typeof traffic.npcs = [];
           if (hasFreshServerTraffic) {
-            const packetAgeSec = Math.max(0, (now - lastSyncedTrafficAtRef.current) / 1000);
             reconcileSyncedTraffic(
               traffic,
               syncedTrafficRef.current,
@@ -2932,8 +2940,8 @@ export default function App() {
             player.smokeBlindTimer = Math.max(player.smokeBlindTimer, ROBBER_SMOKE_BLIND_SEC);
           }
 
-          // Interactive JCT Fork Branching (choosing Left vs Right at highway split switches district mid-run!)
-          if (activeSettings.roadSplitsEnabled !== false && activeSettings.jctBranchingEnabled !== false) {
+          // Keep road continuity unbroken past JCT Forks (instant mid-run map switches caused jarring visual teleports!)
+          if (activeSettings.roadSplitsEnabled !== false && activeSettings.jctBranchingEnabled === true) {
             const forkNow = getRoadHazardAtZ(player.z, currentMapId, activeHazardOpts).fork;
             if (forkNow?.active) {
               const branches = getJctForkBranches(currentMapId);
@@ -2953,14 +2961,11 @@ export default function App() {
                 leftLabel: chosen.leftLabel,
                 rightLabel: chosen.rightLabel,
               });
-              if (nextMapId !== currentMapId) {
-                activeMapIdRef.current = nextMapId;
-                minimapDataRef.current.mapId = nextMapId;
-                sound.playLaneCut(scoring.combo);
-                scoring.activeBannerTitle = `ROUTED TO: ${MAP_PRESETS[nextMapId].label.toUpperCase()}`;
-                scoring.activeBannerSub = `${chosen.side === 'left' ? 'LEFT' : 'RIGHT'} JCT BRANCH TAKEN`;
-                scoring.bannerTimer = 2.4;
-              }
+              // Show directional ramp badge without teleporting 3D road splines or desyncing MP server geometry
+              sound.playLaneCut(scoring.combo);
+              scoring.activeBannerTitle = `${chosen.side === 'left' ? 'LEFT' : 'RIGHT'} EXPRESS RAMP (${MAP_PRESETS[nextMapId].label.toUpperCase()})`;
+              scoring.activeBannerSub = 'SMOOTH JCT MERGE · ZERO CUT TELEPORT';
+              scoring.bannerTimer = 2.0;
             }
           } else {
             activeForkBranchRef.current = null;

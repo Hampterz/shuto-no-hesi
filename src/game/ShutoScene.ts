@@ -2990,9 +2990,12 @@ export class ShutoScene {
       }
       rig.group.visible = true;
 
-      // Per-client Dynamic Quality LOD: full exterior trim detail up close, stripped trim when far ahead or behind!
+      const absRelZ = Math.abs(relZ);
+      const nearLod = relZ < 14 && relZ > -118;
+
+      // Per-player Distance LOD: full exterior trim detail, turn signals & spray up close to THIS player's camera
       if (rig.detailGroup) {
-        rig.detailGroup.visible = relZ < 12 && relZ > -118;
+        rig.detailGroup.visible = nearLod;
       }
 
       const curveX = roadCurveOffset(npc.z, mapId) - baseCurve;
@@ -3010,19 +3013,21 @@ export class ShutoScene {
         mat.emissiveIntensity = npcBrakeGlow;
       }
 
-      // High-Contrast Amber Turn Signals & Crash Hazards (dark smoked OFF lens -> blazing 0xffb800 ON flash!)
-      const npcBlinkerOn = Math.floor(state.elapsedSec * 4.8 + npc.id * 0.37) % 2 === 0;
-      const crashHazards = (npc.crashHazardTimer ?? 0) > 0;
-      const leftOn = (npc.signalDir === -1 || crashHazards) && npcBlinkerOn;
-      const rightOn = (npc.signalDir === 1 || crashHazards) && npcBlinkerOn;
-      rig.leftSignalMat.color.setHex(leftOn ? 0xffb800 : 0x3a2409);
-      rig.leftSignalMat.emissiveIntensity = leftOn ? 6.4 : 0.0;
-      rig.rightSignalMat.color.setHex(rightOn ? 0xffb800 : 0x3a2409);
-      rig.rightSignalMat.emissiveIntensity = rightOn ? 6.4 : 0.0;
+      if (absRelZ <= 140) {
+        // High-Contrast Amber Turn Signals & Crash Hazards (dark smoked OFF lens -> blazing 0xffb800 ON flash!)
+        const npcBlinkerOn = Math.floor(state.elapsedSec * 4.8 + npc.id * 0.37) % 2 === 0;
+        const crashHazards = (npc.crashHazardTimer ?? 0) > 0;
+        const leftOn = (npc.signalDir === -1 || crashHazards) && npcBlinkerOn;
+        const rightOn = (npc.signalDir === 1 || crashHazards) && npcBlinkerOn;
+        rig.leftSignalMat.color.setHex(leftOn ? 0xffb800 : 0x3a2409);
+        rig.leftSignalMat.emissiveIntensity = leftOn ? 6.4 : 0.0;
+        rig.rightSignalMat.color.setHex(rightOn ? 0xffb800 : 0x3a2409);
+        rig.rightSignalMat.emissiveIntensity = rightOn ? 6.4 : 0.0;
 
-      if (rig.beaconLeftMat && rig.beaconRightMat) {
-        rig.beaconLeftMat.color.setHex(policeBlink ? 0xff1e27 : 0x3b0a0c);
-        rig.beaconRightMat.color.setHex(policeBlink ? 0x0a1c42 : 0x38bdf8);
+        if (rig.beaconLeftMat && rig.beaconRightMat) {
+          rig.beaconLeftMat.color.setHex(policeBlink ? 0xff1e27 : 0x3b0a0c);
+          rig.beaconRightMat.color.setHex(policeBlink ? 0x0a1c42 : 0x38bdf8);
+        }
       }
 
       if (rainEnabled && !isCockpit && relZ < 5 && relZ > -52 && Math.random() < 0.16 * particleDensity) {
@@ -3690,11 +3695,58 @@ export class ShutoScene {
       const forwardBlend = Math.max(0, lookElevCos);
 
       const chaseDist = (spec ? 6.5 : 5.95) + speedRatio * 0.55 + (!spec && state.player.isBoosting ? 0.32 : 0);
-      this.camera.position.set(
-        this.camX + sinOrb * chaseDist + shakeX,
-        this.camY + shakeY,
-        cosOrb * chaseDist
-      );
+      let camPosX = this.camX + sinOrb * chaseDist + shakeX;
+      let camPosY = this.camY + shakeY;
+      let camPosZ = cosOrb * chaseDist;
+
+      // Prevent 3rd-person chase camera from clipping inside tall trucks/buses stopped behind the player
+      if (Math.abs(this.smoothLookAngle) < 0.65) {
+        for (let i = 0; i < state.npcs.length; i++) {
+          const npc = state.npcs[i];
+          const relZ = -(npc.z - playerZ);
+          if (relZ < -0.5 || relZ > 18) continue;
+          const dims = NPC_DIMENSIONS[npc.type];
+          const npcLocalX = roadCurveOffset(npc.z, mapId) - baseCurve + npc.x;
+          const npcRelY = roadElevationAtZ(npc.z, mapId) - baseElev;
+          const halfW = dims.width * 0.5 + 0.55;
+          const halfL = dims.length * 0.5 + 0.55;
+          if (
+            Math.abs(npcLocalX - camPosX) <= halfW &&
+            camPosZ >= relZ - halfL &&
+            camPosZ <= relZ + halfL &&
+            camPosY <= npcRelY + dims.height + 0.5
+          ) {
+            // Either push camera forward ahead of the truck's nose or raise above its cab
+            const aheadOfNoseZ = Math.max(2.2, relZ - dims.length * 0.5 - 0.5);
+            if (aheadOfNoseZ >= 2.4 && relZ - dims.length * 0.5 > 2.8) {
+              camPosZ = Math.min(camPosZ, aheadOfNoseZ);
+            } else {
+              camPosY = Math.max(camPosY, Math.min(4.6, npcRelY + dims.height + 0.45));
+            }
+          }
+        }
+        // Final occlusion safety: if any tall NPC box still encloses the camera position, hide that rig cleanly this frame
+        for (let i = 0; i < state.npcs.length; i++) {
+          const npc = state.npcs[i];
+          const relZ = -(npc.z - playerZ);
+          if (relZ < -1 || relZ > 16) continue;
+          const dims = NPC_DIMENSIONS[npc.type];
+          const npcLocalX = roadCurveOffset(npc.z, mapId) - baseCurve + npc.x;
+          const npcRelY = roadElevationAtZ(npc.z, mapId) - baseElev;
+          if (
+            Math.abs(npcLocalX - camPosX) <= dims.width * 0.5 + 0.35 &&
+            camPosZ >= relZ - dims.length * 0.5 - 0.35 &&
+            camPosZ <= relZ + dims.length * 0.5 + 0.35 &&
+            camPosY >= npcRelY - 0.2 &&
+            camPosY <= npcRelY + dims.height + 0.25
+          ) {
+            const occRig = this.npcRigs.get(npc.id);
+            if (occRig) occRig.group.visible = false;
+          }
+        }
+      }
+
+      this.camera.position.set(camPosX, camPosY, camPosZ);
       const lookDist = 30;
       const steerLookX =
         (spec ? -Math.sin(focusYaw) * 2.2 : -Math.sin(state.player.headingAngle) * 3.2) * forwardBlend;
