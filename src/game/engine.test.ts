@@ -3773,6 +3773,17 @@ test('Krillion Damerau-Levenshtein verifier enforces all 4 autocorrect guardrail
   assert.equal(monkeyRes.valid, true);
   assert.equal(monkeyRes.matched, 'Monkey');
 
+  const chimpRes = verifyKrillionAnswer('chimpanzee', animalsQ, animalsQ.lookupIndex);
+  assert.equal(chimpRes.valid, true);
+  assert.equal(chimpRes.matched, 'Chimpanzee');
+  assert.notEqual(chimpRes.canonicalKey, monkeyRes.canonicalKey);
+
+  const whaleRes = verifyKrillionAnswer('whale', animalsQ, animalsQ.lookupIndex);
+  const orcaRes = verifyKrillionAnswer('orca', animalsQ, animalsQ.lookupIndex);
+  assert.equal(whaleRes.valid, true);
+  assert.equal(orcaRes.valid, true);
+  assert.notEqual(whaleRes.canonicalKey, orcaRes.canonicalKey);
+
   const botPick = pickKrillionBotAnswer(animalsQ, ['dog', 'cat'], () => 0);
   assert.ok(botPick && !['dog', 'cat'].includes(botPick.canonicalKey));
 

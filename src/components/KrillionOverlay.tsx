@@ -194,6 +194,11 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
 }) => {
   const [inputVal, setInputVal] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const [tierBursts, setTierBursts] = useState<
+    Record<string, { tier: KrillionTier; label: string; points: number; color: string; seq: number }>
+  >({});
+  const prevAnswersRef = useRef<Record<string, string>>({});
+  const burstSeqRef = useRef(0);
 
   // Smooth 60fps local timer interpolation keyed ONLY on turn identity so inflation never stutters or resets
   const turnKey = `${krillionState.roundNumber}-${krillionState.turnIndex}-${krillionState.turnPlayerId}`;
@@ -264,14 +269,60 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
   const activeAngleDeg =
     positionedPlayers.find((p) => p.player.id === krillionState.turnPlayerId)?.pufferPointDeg ?? 0;
 
+  // Clear pre-typed input only when a new round starts
+  useEffect(() => {
+    setInputVal('');
+    prevAnswersRef.current = {};
+    setTierBursts({});
+  }, [krillionState.roundNumber]);
+
+  // When it becomes your turn, focus input and immediately broadcast any privately pre-typed text
   useEffect(() => {
     if (krillionState.active && isMyTurn && !puffedOut) {
-      setInputVal('');
-      window.setTimeout(() => inputRef.current?.focus(), 40);
-    } else if (!isMyTurn) {
-      setInputVal('');
+      if (inputVal.trim()) {
+        onTypingChange?.(inputVal);
+      }
+      window.setTimeout(() => inputRef.current?.focus(), 30);
     }
-  }, [krillionState.active, krillionState.roundNumber, krillionState.turnIndex, isMyTurn, puffedOut]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [krillionState.active, krillionState.turnIndex, isMyTurn, puffedOut]);
+
+  // Trigger a 1.25s animated depth/tier badge above any shrimp that just landed an answer
+  useEffect(() => {
+    const timeouts: number[] = [];
+    for (const sc of krillionState.scores) {
+      const prev = prevAnswersRef.current[sc.id];
+      if (sc.lastAnswer && sc.lastAnswer !== prev && sc.lastTier) {
+        prevAnswersRef.current[sc.id] = sc.lastAnswer;
+        const meta = KRILLION_TIER_META[sc.lastTier] ?? KRILLION_TIER_META.surface;
+        const seq = ++burstSeqRef.current;
+        setTierBursts((cur) => ({
+          ...cur,
+          [sc.id]: {
+            tier: sc.lastTier!,
+            label: meta.label,
+            points: meta.points,
+            color: meta.color,
+            seq,
+          },
+        }));
+        const timer = window.setTimeout(() => {
+          setTierBursts((cur) => {
+            if (cur[sc.id]?.seq !== seq) return cur;
+            const copy = { ...cur };
+            delete copy[sc.id];
+            return copy;
+          });
+        }, 1250);
+        timeouts.push(timer);
+      } else if (!sc.lastAnswer) {
+        delete prevAnswersRef.current[sc.id];
+      }
+    }
+    return () => {
+      for (const t of timeouts) window.clearTimeout(t);
+    };
+  }, [krillionState.scores]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -372,8 +423,22 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
                 style={{ left: `${leftPct}%`, top: `${topPct}%` }}
                 data-testid={`krillion-shrimp-${isSelf ? 'self' : p.id}`}
               >
-                {/* Live typing box (ONLY on active player's turn) OR submitted answer above shrimp */}
-                <div className="min-h-[38px] mb-2 flex items-center justify-center">
+                {/* Animated 1.25s depth/rarity pop-up above the answer bubble */}
+                <div className="relative min-h-[38px] mb-2 flex items-center justify-center">
+                  {tierBursts[p.id] && (
+                    <div
+                      key={tierBursts[p.id].seq}
+                      className="absolute -top-9 left-1/2 -translate-x-1/2 whitespace-nowrap px-3 py-1 bg-[#050b16]/95 border-2 font-pixel text-[11px] sm:text-[13px] tracking-wider z-30 pointer-events-none animate-bounce"
+                      style={{
+                        borderColor: tierBursts[p.id].color,
+                        color: tierBursts[p.id].color,
+                        boxShadow: `0 0 18px ${tierBursts[p.id].color}88`,
+                      }}
+                      data-testid="krillion-tier-burst"
+                    >
+                      {tierBursts[p.id].label} +{tierBursts[p.id].points}
+                    </div>
+                  )}
                   {isTurn ? (
                     <div
                       className="px-4 py-1.5 bg-[#080f1e]/95 border-2 border-rose-400 font-pixel text-[14px] sm:text-[16px] text-white min-w-[150px] max-w-[280px] text-center truncate shadow-[0_2px_12px_rgba(244,63,94,0.45)]"
@@ -486,7 +551,7 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
             <input
               ref={inputRef}
               type="text"
-              disabled={!isMyTurn || puffedOut}
+              disabled={puffedOut}
               value={inputVal}
               onChange={(e) => {
                 const next = e.target.value;
@@ -502,7 +567,7 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
                   ? 'out of hearts — watching round...'
                   : isMyTurn
                     ? 'your puffer - type!'
-                    : `waiting for ${activePlayer?.name ?? 'rival'}...`
+                    : `pre-type your answer... (${activePlayer?.name ?? 'rival'}'s turn)`
               }
               className={`flex-1 bg-[#080f1e]/95 border-2 px-5 py-4 font-pixel text-[15px] sm:text-[17px] text-white outline-none transition-colors disabled:opacity-55 ${
                 isMyTurn
