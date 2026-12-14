@@ -15,6 +15,7 @@ import {
   Shield,
   Users,
   Wifi,
+  Wind,
   Wrench,
   X,
   Zap,
@@ -1380,6 +1381,40 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                         </span>
                       </div>
                     )}
+
+                    {/* Trailing Pack Catch-Up Buff (Available in ALL Game Modes · Non-Permanent!) */}
+                    <div className="pt-1.5 border-t border-[#1e2c48] flex items-center justify-between gap-2">
+                      <SettingTooltip text="Non-permanent catch-up boost for trailing drivers (>280m behind & clean): up to +18 km/h and faster NOS regen until you catch the pack, then shuts off!">
+                        <button
+                          type="button"
+                          disabled={!canEdit}
+                          data-testid="toggle-catchup-enabled"
+                          onMouseEnter={() =>
+                            setHoverTip(
+                              'CATCH-UP BUFF (ALL MODES): Gives trailing clean drivers up to +18 km/h & faster NOS when >280m behind — shuts off automatically once back in pack!'
+                            )
+                          }
+                          onClick={() =>
+                            applyPatch({ catchUpEnabled: !Boolean(settings.catchUpEnabled) })
+                          }
+                          className={`px-2 py-1.5 border font-pixel text-[5.5px] flex items-center gap-1.5 ${
+                            settings.catchUpEnabled
+                              ? 'border-[#34d399] bg-[#0b2a22] text-emerald-200'
+                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                          } disabled:cursor-not-allowed`}
+                        >
+                          <Wind
+                            className={`w-3 h-3 ${
+                              settings.catchUpEnabled ? 'text-[#34d399]' : 'text-slate-500'
+                            }`}
+                          />
+                          <span>CATCH-UP BUFF: {settings.catchUpEnabled ? 'ON' : 'OFF'}</span>
+                        </button>
+                      </SettingTooltip>
+                      <span className="font-retro text-[12px] text-slate-400">
+                        {settings.catchUpEnabled ? 'SHUTS OFF NEAR PACK' : 'PURE GAP PACE'}
+                      </span>
+                    </div>
 
                     {/* Krillion Puffer Party Modifier (Available in ALL Game Modes!) */}
                     <div className="pt-1.5 border-t border-[#1e2c48] flex items-center justify-between gap-2">

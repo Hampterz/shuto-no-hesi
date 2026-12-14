@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Check,
   Crown,
+  Eye,
   Flag,
   HeartCrack,
   Home,
@@ -273,6 +274,32 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             </div>
             <span className="font-retro text-[13px] text-slate-400">HOVER 1S FOR INFO</span>
           </div>
+
+          <SettingTooltip text="Reduces eye strain instantly: forces crisp Native resolution (no pixelation), removes CRT scanlines, pushes fog further back, brightens distant taillights, and calms speed flash & FOV zoom.">
+            <div className="p-2.5 border border-[#233a44] bg-[#09151d] flex items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 font-pixel text-[6.5px] text-emerald-200">
+                  <Eye className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  <span>EYE STRAIN COMFORT MODE</span>
+                </div>
+                <span className="block font-retro text-[12.5px] text-slate-300 leading-tight mt-0.5">
+                  No pixelation, no scanlines, clearer far cars &amp; softer FOV/glare
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="toggle-eye-comfort"
+                onClick={() => onGraphicsChange({ eyeComfortMode: !Boolean(graphics.eyeComfortMode) })}
+                className={`px-3 py-1.5 border-2 font-pixel text-[6.5px] shrink-0 transition-colors ${
+                  graphics.eyeComfortMode
+                    ? 'border-emerald-400 bg-emerald-950/90 text-emerald-200'
+                    : 'border-[#24324d] bg-[#090e1a] text-slate-300 hover:border-emerald-400/60 hover:text-white'
+                }`}
+              >
+                {graphics.eyeComfortMode ? 'ON' : 'OFF'}
+              </button>
+            </div>
+          </SettingTooltip>
 
           <SettingTooltip text="Changes render resolution. Pick 1080P FHD or Native to match your screen with zero pixelation, or lower modes for retro style & higher FPS.">
             <div>

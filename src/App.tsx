@@ -11,6 +11,7 @@ import { useMobileDevice } from './utils/mobileDetect';
 import { MultiplayerClient } from './game/multiplayerClient';
 import {
   applyCollisionImpact,
+  computeCatchUpBuff,
   createInitialPlayerState,
   resolveRivalRamming,
   resolveSolidCollisions,
@@ -383,6 +384,11 @@ export default function App() {
   const krillionRoundNumRef = useRef<number>(0);
   const krillionBuffSecRef = useRef<number>(0);
   const krillionPenaltySecRef = useRef<number>(0);
+  const catchUpHudRef = useRef<{ active: boolean; bonusKmh: number; gapMeters: number }>({
+    active: false,
+    bonusKmh: 0,
+    gapMeters: 0,
+  });
   const krillionTestBotRef = useRef<boolean>(Boolean(initialKrillionParam));
   const krillionBotDraftRef = useRef<{
     turnIndex: number;
@@ -1053,6 +1059,7 @@ export default function App() {
       krillionRoundNumRef.current = 0;
       krillionBuffSecRef.current = 0;
       krillionPenaltySecRef.current = 0;
+      catchUpHudRef.current = { active: false, bonusKmh: 0, gapMeters: 0 };
       setKrillionState(null);
       setKrillionFeedback(null);
       setJoinedWaitingInLobby(false);
@@ -2599,6 +2606,32 @@ export default function App() {
             ? computeKrillionAutopilotInput(player, traffic.npcs, currentMapId, activeHazardOpts)
             : input;
 
+          const isAnyCrCatchUp =
+            activeSettings.gameMode === 'cops_robbers' || activeSettings.gameMode === 'cops_robbers_pvp';
+          const catchUpContenders = remoteRacersRef.current.filter((r) => {
+            if (r.id === selfIdRef.current || r.inLobby) return false;
+            if (isAnyCrCatchUp) {
+              return r.role === 'robber' && !r.bustedOut && !r.isCopUnit;
+            }
+            return !r.isCopUnit;
+          });
+          const leadContenderZ =
+            catchUpContenders.length > 0 ? Math.max(...catchUpContenders.map((r) => r.z)) : null;
+          const catchUpBuff = computeCatchUpBuff(
+            !krillionActive &&
+              !isSpectatingRef.current &&
+              !isMpPausedCruise &&
+              launchCountdownSecRef.current <= 0 &&
+              Boolean(activeSettings.catchUpEnabled),
+            player,
+            leadContenderZ
+          );
+          catchUpHudRef.current = {
+            active: catchUpBuff.active,
+            bonusKmh: catchUpBuff.speedBonusKmh,
+            gapMeters: catchUpBuff.gapMeters,
+          };
+
           updateSlipstreamDraft(player, traffic.npcs, remoteRacersRef.current, selfIdRef.current, dt);
           const physRes = stepPlayerPhysics(
             player,
@@ -2627,6 +2660,9 @@ export default function App() {
               krillionBuffSecRef.current > 0 ? 18 : krillionPenaltySecRef.current > 0 ? -22 : 0,
             krillionAccelMult:
               krillionBuffSecRef.current > 0 ? 1.16 : krillionPenaltySecRef.current > 0 ? 0.82 : 1.0,
+            catchUpSpeedBonusKmh: catchUpBuff.speedBonusKmh,
+            catchUpAccelMult: catchUpBuff.accelMult,
+            catchUpNosRegenMult: catchUpBuff.nosRegenMult,
           });
 
           // Use server-authoritative shared traffic in MP; fall back seamlessly to local traffic if stalled or ahead of stale packets
@@ -3473,6 +3509,9 @@ export default function App() {
           weather: activeSettings.weather,
           density: activeSettings.density,
           elapsedSeconds: runSecondsRef.current,
+          catchUpActive: catchUpHudRef.current.active,
+          catchUpBonusKmh: catchUpHudRef.current.bonusKmh,
+          catchUpGapMeters: catchUpHudRef.current.gapMeters,
         });
       }
 
@@ -3550,8 +3589,10 @@ export default function App() {
         data-testid="fx-overlay"
       />
 
-      {/* Subtle retro CRT scanlines */}
-      <div className="scanline-overlay absolute inset-0 z-10 opacity-40" aria-hidden="true" />
+      {/* Subtle retro CRT scanlines (automatically disabled in Eye Comfort mode) */}
+      {!graphics.eyeComfortMode && (
+        <div className="scanline-overlay absolute inset-0 z-10 opacity-40" aria-hidden="true" />
+      )}
 
       {/* Home / Title Screen */}
       {phase === 'title' && !garageOpen && (

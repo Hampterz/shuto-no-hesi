@@ -16,6 +16,7 @@ import {
   FIRST_PERSON_MAX_LOOK_YAW,
   THIRD_PERSON_MAX_LOOK_YAW,
   applyCollisionImpact,
+  computeCatchUpBuff,
   computeFlowTier,
   createInitialPlayerState,
   getNpcMass,
@@ -3971,6 +3972,49 @@ test('high-speed boost preserves ahead traffic with zero visible pop-in and JCT 
     if (visAhead < minVisibleAhead) minVisibleAhead = visAhead;
   }
   assert.ok(minVisibleAhead >= 12, `Sustained 420 km/h boost must never starve ahead traffic (minVis=${minVisibleAhead})`);
+});
+
+test('catch-up buff is toggleable, strictly non-permanent, and eyeComfortMode defaults off', () => {
+  assert.equal(DEFAULT_GRAPHICS_SETTINGS.eyeComfortMode, false);
+  assert.equal(DEFAULT_ROOM_SETTINGS.catchUpEnabled, false);
+
+  const p = createInitialPlayerState();
+  p.speedKmh = 210;
+  p.cleanStreakSec = 4.0;
+  p.z = 1000;
+
+  // 1) Disabled toggle -> 0 buff even 2,000m behind
+  const offRes = computeCatchUpBuff(false, p, 3000);
+  assert.equal(offRes.active, false);
+  assert.equal(offRes.speedBonusKmh, 0);
+  assert.equal(offRes.accelMult, 1);
+
+  // 2) Enabled & 1,500m behind leader while clean -> full capped assist
+  const onRes = computeCatchUpBuff(true, p, 2500);
+  assert.equal(onRes.active, true);
+  assert.equal(onRes.speedBonusKmh, 18);
+  assert.ok(onRes.accelMult > 1.1 && onRes.nosRegenMult > 1.5);
+
+  // 3) Caught back within 280m or 1st place -> shuts off completely (non-permanent)
+  p.z = 2320;
+  const closeRes = computeCatchUpBuff(true, p, 2500);
+  assert.equal(closeRes.active, false);
+  assert.equal(closeRes.speedBonusKmh, 0);
+  assert.equal(closeRes.accelMult, 1);
+
+  const leaderRes = computeCatchUpBuff(true, { ...p, z: 2600 }, 2500);
+  assert.equal(leaderRes.active, false);
+  assert.equal(leaderRes.speedBonusKmh, 0);
+
+  // 4) Crash immediately clears buff even if 2,000m back
+  const crashed = createInitialPlayerState();
+  crashed.z = 500;
+  crashed.speedKmh = 180;
+  crashed.cleanStreakSec = 5;
+  applyCollisionImpact(crashed, 0);
+  const crashRes = computeCatchUpBuff(true, crashed, 2500);
+  assert.equal(crashRes.active, false);
+  assert.equal(crashRes.speedBonusKmh, 0);
 });
 
 

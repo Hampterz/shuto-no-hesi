@@ -397,6 +397,7 @@ export class ShutoScene {
   private currentResolution: PixelResolution = '32bit';
   private currentViewDistance: GraphicsSettings['viewDistance'] = 'far';
   private currentReflections: GraphicsSettings['reflections'] = 'high';
+  private currentEyeComfort = false;
   private camX = 0;
   private camY = 2.54;
   private camRoll = 0;
@@ -1983,8 +1984,18 @@ export class ShutoScene {
     }
   }
 
-  private computeFogRange(preset: WeatherPreset, viewDist: GraphicsSettings['viewDistance']): [number, number] {
+  private computeFogRange(
+    preset: WeatherPreset,
+    viewDist: GraphicsSettings['viewDistance'],
+    eyeComfort: boolean = false
+  ): [number, number] {
     const cfg = WEATHER_PRESETS[preset];
+    if (eyeComfort) {
+      if (preset === 'pitch_black_night') {
+        return [55, 345];
+      }
+      return [cfg.fogNear * 2.35, cfg.fogFar * 3.0];
+    }
     if (preset === 'pitch_black_night') {
       if (viewDist === 'ultra') return [42, 295];
       if (viewDist === 'far') return [34, 235];
@@ -2006,12 +2017,14 @@ export class ShutoScene {
 
     this.scene.background = new THREE.Color(cfg.fogColor);
     this.scene.environmentIntensity = isDarkNight ? 0.20 : preset === 'thunder_storm' ? 0.28 : 0.85;
-    const [fNear, fFar] = this.computeFogRange(preset, this.currentViewDistance);
+    const [fNear, fFar] = this.computeFogRange(preset, this.currentViewDistance, this.currentEyeComfort);
     this.scene.fog = new THREE.Fog(cfg.fogColor, fNear, fFar);
 
     this.hemiLight.color.set(cfg.hemiSky);
     this.hemiLight.groundColor.set(cfg.hemiGround);
-    this.hemiLight.intensity = cfg.hemiIntensity;
+    this.hemiLight.intensity = this.currentEyeComfort
+      ? Math.max(cfg.hemiIntensity * 1.24, 0.92)
+      : cfg.hemiIntensity;
 
     this.keyLight.color.set(cfg.keyColor);
     this.keyLight.intensity = cfg.keyIntensity;
@@ -2040,14 +2053,20 @@ export class ShutoScene {
   }
 
   private applyGraphicsSettings(gfx: GraphicsSettings): void {
-    if (gfx.resolution !== this.currentResolution) {
-      this.setResolution(gfx.resolution);
+    const eyeComfort = Boolean(gfx.eyeComfortMode);
+    const effectiveResolution: PixelResolution = eyeComfort ? 'native' : gfx.resolution;
+    if (effectiveResolution !== this.currentResolution) {
+      this.setResolution(effectiveResolution);
     }
-    if (gfx.viewDistance !== this.currentViewDistance) {
+    if (gfx.viewDistance !== this.currentViewDistance || eyeComfort !== this.currentEyeComfort) {
       this.currentViewDistance = gfx.viewDistance;
+      this.currentEyeComfort = eyeComfort;
       const cfg = WEATHER_PRESETS[this.currentWeather];
-      const [fNear, fFar] = this.computeFogRange(this.currentWeather, gfx.viewDistance);
+      const [fNear, fFar] = this.computeFogRange(this.currentWeather, gfx.viewDistance, eyeComfort);
       this.scene.fog = new THREE.Fog(cfg.fogColor, fNear, fFar);
+      this.hemiLight.intensity = eyeComfort
+        ? Math.max(cfg.hemiIntensity * 1.24, 0.92)
+        : cfg.hemiIntensity;
     }
     if (gfx.reflections !== this.currentReflections) {
       this.currentReflections = gfx.reflections;
@@ -3008,7 +3027,17 @@ export class ShutoScene {
       rig.group.rotation.y = -Math.atan(slope) + (npc.isOncoming ? Math.PI : 0) + npc.yaw;
       rig.group.rotation.x = npc.isOncoming ? -Math.atan(pitch) : Math.atan(pitch);
 
-      const npcBrakeGlow = npc.isBraking ? (isDarkNight ? 7.8 : 4.8) : isDarkNight ? 2.8 : 1.05;
+      const npcBrakeGlow = npc.isBraking
+        ? isDarkNight || this.currentEyeComfort
+          ? 7.8
+          : 4.8
+        : this.currentEyeComfort
+          ? isDarkNight
+            ? 4.0
+            : 2.35
+          : isDarkNight
+            ? 2.8
+            : 1.05;
       for (const mat of rig.brakeMats) {
         mat.emissiveIntensity = npcBrakeGlow;
       }
@@ -3425,12 +3454,19 @@ export class ShutoScene {
       this.mirrorsPrimed = false;
       this.container.dataset.mirrorPasses = '0';
 
-      const targetFov = Math.min(
-        94,
-        64 +
-          Math.max(0, (state.player.speedKmh - 85) * 0.095) +
-          (state.player.isBoosting ? 8.0 : 0)
-      );
+      const targetFov = this.currentEyeComfort
+        ? Math.min(
+            78,
+            60 +
+              Math.max(0, (state.player.speedKmh - 95) * 0.05) +
+              (state.player.isBoosting ? 4.5 : 0)
+          )
+        : Math.min(
+            94,
+            64 +
+              Math.max(0, (state.player.speedKmh - 85) * 0.095) +
+              (state.player.isBoosting ? 8.0 : 0)
+          );
       this.camFov += (targetFov - this.camFov) * (1 - Math.exp(-6.8 * clampedDt));
       this.camRoll += (-state.player.vx * 0.0028 - this.camRoll) * damp;
 
@@ -3676,12 +3712,19 @@ export class ShutoScene {
       const speedRatio = Math.max(0, Math.min(1, (focusSpeedKmh - 85) / 245));
       const targetCamY = !spec && state.player.isBoosting ? 2.28 : 2.54 - speedRatio * 0.20;
       const targetRoll = spec ? 0 : -state.player.vx * 0.0034;
-      const targetFov = Math.min(
-        97,
-        61 +
-          Math.max(0, (focusSpeedKmh - 85) * 0.115) +
-          (!spec && state.player.isBoosting ? 11.5 : 0)
-      );
+      const targetFov = this.currentEyeComfort
+        ? Math.min(
+            78,
+            60 +
+              Math.max(0, (focusSpeedKmh - 95) * 0.055) +
+              (!spec && state.player.isBoosting ? 5.0 : 0)
+          )
+        : Math.min(
+            97,
+            61 +
+              Math.max(0, (focusSpeedKmh - 85) * 0.115) +
+              (!spec && state.player.isBoosting ? 11.5 : 0)
+          );
 
       this.camX += (targetCamX - this.camX) * damp;
       this.camY += (targetCamY - this.camY) * damp;
@@ -3937,7 +3980,13 @@ export class ShutoScene {
     // 1c. Upgraded Multi-Layered Sense-of-Speed Airflow (135+ km/h) + Plasma Speed-Warp NOS Boost VFX!
     const boostVfxMode = state.graphics?.boostVfx ?? 'arcade';
     if (state.phase === 'playing' && (state.player.isBoosting || state.player.speedKmh > 135)) {
-      const modeScale = boostVfxMode === 'subtle' ? 0.52 : boostVfxMode === 'overdrive' ? 1.4 : 1.0;
+      const modeScale = this.currentEyeComfort
+        ? 0.28
+        : boostVfxMode === 'subtle'
+          ? 0.52
+          : boostVfxMode === 'overdrive'
+            ? 1.4
+            : 1.0;
       const speedWarp = Math.min(0.86, Math.max(0, (state.player.speedKmh - 135) / 165));
       const boostFactor =
         (state.player.isBoosting ? 1.12 : speedWarp) *

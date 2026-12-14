@@ -417,6 +417,8 @@ function sanitizeSettings(partial: Partial<RoomSettings>, base: RoomSettings): R
       typeof partial.maxHearts === 'number'
         ? clampMaxHearts(partial.maxHearts)
         : clampMaxHearts(base.maxHearts ?? 3),
+    catchUpEnabled:
+      typeof partial.catchUpEnabled === 'boolean' ? partial.catchUpEnabled : Boolean(base.catchUpEnabled),
     krillionEnabled:
       typeof partial.krillionEnabled === 'boolean' ? partial.krillionEnabled : Boolean(base.krillionEnabled),
     pvpCaughtMode:

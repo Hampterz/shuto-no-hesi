@@ -151,6 +151,7 @@ export interface GraphicsSettings {
   maxFps: number;
   windshieldHud: boolean;
   rainEffects: boolean;
+  eyeComfortMode: boolean;
 }
 
 export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
@@ -162,6 +163,7 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
   maxFps: 165,
   windshieldHud: true,
   rainEffects: true,
+  eyeComfortMode: false,
 };
 
 export type PvpCaughtMode = 'turn_cop' | 'spectate';
@@ -193,6 +195,7 @@ export interface RoomSettings {
   constructionZonesEnabled?: boolean;
   heartsEnabled?: boolean;
   maxHearts?: number; // 1..10 hearts on normal runs only
+  catchUpEnabled?: boolean; // Optional non-permanent trailing pack assist across all modes
   krillionEnabled?: boolean;
   krillionTurnSec?: number; // 5..20s per turn in Krillion Puffer Party (default 10s)
   krillionRoundSec?: number; // 60..300s total round length (default 120s)
@@ -228,6 +231,7 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   constructionZonesEnabled: true,
   heartsEnabled: false,
   maxHearts: 3,
+  catchUpEnabled: false,
   krillionEnabled: false,
   krillionTurnSec: 10,
   krillionRoundSec: 120,
@@ -1323,6 +1327,9 @@ export interface HudSnapshot {
   krillionShrimp?: KrillionShrimpPickup | null;
   krillionBuffSec?: number;
   krillionPenaltySec?: number;
+  catchUpActive?: boolean;
+  catchUpBonusKmh?: number;
+  catchUpGapMeters?: number;
 }
 
 export interface RunSummary {

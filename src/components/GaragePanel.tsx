@@ -3,6 +3,7 @@ import {
   ArrowDownUp,
   Car,
   Dices,
+  Eye,
   Flame,
   Gauge,
   Lock,
@@ -1232,6 +1233,31 @@ export const GaragePanel: React.FC<GaragePanelProps> = ({
             {/* TAB 3: GRAPHICS */}
             {tab === 'graphics' && (
               <div className="space-y-3.5" data-testid="garage-graphics-panel">
+                <SettingTooltip text="Reduces eye strain instantly: forces crisp Native resolution (no pixelation), removes CRT scanlines, pushes fog further back, brightens distant taillights, and calms speed flash & FOV zoom.">
+                  <div className="bg-[#09151d] border-2 border-[#233a44] p-3 flex items-center justify-between gap-3">
+                    <div>
+                      <span className="flex items-center gap-1.5 font-pixel text-[8px] text-emerald-300">
+                        <Eye className="w-3.5 h-3.5" />
+                        EYE STRAIN COMFORT MODE
+                      </span>
+                      <span className="font-retro text-[13.5px] text-slate-300 block mt-0.5">
+                        Turns off pixelation &amp; CRT scanlines, boosts far traffic clarity &amp; calms FOV
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="garage-toggle-eye-comfort"
+                      onClick={() => onGraphicsChange({ eyeComfortMode: !Boolean(graphics.eyeComfortMode) })}
+                      className={`px-3.5 py-2 border-2 font-pixel text-[7px] shrink-0 ${
+                        graphics.eyeComfortMode
+                          ? 'border-emerald-400 bg-emerald-950/90 text-emerald-200'
+                          : 'border-[#24324d] bg-[#090e1a] text-slate-300 hover:border-emerald-400/60 hover:text-white'
+                      }`}
+                    >
+                      {graphics.eyeComfortMode ? 'COMFORT ON' : 'OFF'}
+                    </button>
+                  </div>
+                </SettingTooltip>
                 <SettingTooltip text="Controls the internal rendering sharpness. 16-Bit gives a retro look & highest FPS; 1080P FHD & Native match your display without pixelation.">
                   <div className="bg-[#0d1424] border border-[#22304c] p-3 space-y-2">
                     <div>

@@ -1249,6 +1249,14 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                   SLIPSTREAM +{Math.round((hud.slipstreamCharge ?? 0.5) * 100)}% NOS
                 </span>
               )}
+              {hud.catchUpActive && (hud.catchUpBonusKmh ?? 0) > 0 && (
+                <span
+                  className="px-1.5 py-0.5 bg-emerald-950/90 border border-emerald-400 font-pixel text-[6px] text-emerald-200"
+                  data-testid="catchup-badge"
+                >
+                  CATCH-UP +{(hud.catchUpBonusKmh ?? 0).toFixed(0)} KM/H ({hud.catchUpGapMeters ?? 0}M BACK)
+                </span>
+              )}
               {hud.highBeamsOn && (
                 <span className="px-1.5 py-0.5 bg-blue-950/90 border border-blue-300 font-pixel text-[6px] text-white">
                   HI-BEAM

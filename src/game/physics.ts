@@ -223,6 +223,9 @@ export interface PhysicsStepOptions {
   constructionZonesEnabled?: boolean;
   krillionSpeedModKmh?: number;
   krillionAccelMult?: number;
+  catchUpSpeedBonusKmh?: number;
+  catchUpAccelMult?: number;
+  catchUpNosRegenMult?: number;
 }
 
 export function stepPlayerPhysics(
@@ -358,9 +361,10 @@ export function stepPlayerPhysics(
   } else {
     state.isBoosting = false;
     const slipstreamNosMult = 1 + (state.slipstreamCharge ?? 0) * 1.1;
+    const catchUpNosMult = Math.max(1, Math.min(2.0, options?.catchUpNosRegenMult ?? 1.0));
     state.nos = Math.min(
       state.maxNos,
-      state.nos + flowInfo.nosRegenPerSec * perf.nosGainMult * copNosBonusMult * slipstreamNosMult * clampedDt
+      state.nos + flowInfo.nosRegenPerSec * perf.nosGainMult * copNosBonusMult * slipstreamNosMult * catchUpNosMult * clampedDt
     );
   }
 
@@ -416,12 +420,13 @@ export function stepPlayerPhysics(
   const empPenalty = (state.empDisabledTimer ?? 0) > 0 ? -14 : 0;
   const smokePenalty = (state.smokeBlindTimer ?? 0) > 0 ? -42 : 0;
   const krillionSpeedMod = options?.krillionSpeedModKmh ?? 0;
-  const maxInterceptorCap = (copSpeedBonus > 0 ? 364 : 344) + Math.max(0, krillionSpeedMod);
+  const catchUpSpeedBonus = Math.max(0, Math.min(24, options?.catchUpSpeedBonusKmh ?? 0));
+  const maxInterceptorCap = (copSpeedBonus > 0 ? 364 : 344) + Math.max(0, krillionSpeedMod) + catchUpSpeedBonus;
   const topSpeed = Math.max(
     130,
     Math.min(
       maxInterceptorCap,
-      baseCap + draftBonus + flowSpeedBonus + tierSpeedMod + copSpeedBonus + pitRamBonus + puncturePenalty + empPenalty + smokePenalty + krillionSpeedMod
+      baseCap + draftBonus + flowSpeedBonus + tierSpeedMod + copSpeedBonus + pitRamBonus + puncturePenalty + empPenalty + smokePenalty + krillionSpeedMod + catchUpSpeedBonus
     )
   );
   if ((state.punctureTimer ?? 0) > 0) {
@@ -517,6 +522,7 @@ export function stepPlayerPhysics(
       copAccelBonusMult *
       pitRamAccelMult *
       (options?.krillionAccelMult ?? 1.0) *
+      Math.max(1, Math.min(1.25, options?.catchUpAccelMult ?? 1.0)) *
       perf.accelMult *
       (1 - state.rearGripLoss * 0.38);
     const headroom = Math.max(0.15, (topSpeed - state.speedKmh) / topSpeed);
@@ -1776,5 +1782,59 @@ export function applyCollisionImpact(
   state.flowProgress = 0;
   state.maxNos = 100;
   state.nos = Math.min(state.nos, 100);
+}
+
+export interface CatchUpBuffState {
+  active: boolean;
+  ratio: number;
+  speedBonusKmh: number;
+  accelMult: number;
+  nosRegenMult: number;
+  gapMeters: number;
+}
+
+/**
+ * Pure stateless per-frame catch-up assist for trailing drivers (>280m behind leader while driving clean).
+ * Strictly non-permanent: automatically fades to 0 once back within 280m of the pack or upon crashing.
+ */
+export function computeCatchUpBuff(
+  enabled: boolean | undefined,
+  player: Pick<
+    PlayerPhysicsState,
+    'z' | 'speedKmh' | 'cleanStreakSec' | 'hitCooldown' | 'passiveMode' | 'punctureTimer' | 'smokeBlindTimer' | 'empDisabledTimer'
+  >,
+  leaderZ: number | null
+): CatchUpBuffState {
+  if (!enabled || leaderZ === null || !Number.isFinite(leaderZ)) {
+    return { active: false, ratio: 0, speedBonusKmh: 0, accelMult: 1, nosRegenMult: 1, gapMeters: 0 };
+  }
+  const gapMeters = Math.max(0, leaderZ - player.z);
+  const cleanDrive =
+    !player.passiveMode &&
+    player.hitCooldown <= 0 &&
+    player.cleanStreakSec >= 1.5 &&
+    player.speedKmh >= 95 &&
+    (player.punctureTimer ?? 0) <= 0 &&
+    (player.smokeBlindTimer ?? 0) <= 0 &&
+    (player.empDisabledTimer ?? 0) <= 0;
+  if (!cleanDrive || gapMeters <= 280) {
+    return {
+      active: false,
+      ratio: 0,
+      speedBonusKmh: 0,
+      accelMult: 1,
+      nosRegenMult: 1,
+      gapMeters: Math.round(gapMeters),
+    };
+  }
+  const ratio = Math.min(1, (gapMeters - 280) / (1400 - 280));
+  return {
+    active: true,
+    ratio,
+    speedBonusKmh: Math.round(ratio * 18 * 10) / 10,
+    accelMult: 1 + ratio * 0.14,
+    nosRegenMult: 1 + ratio * 0.65,
+    gapMeters: Math.round(gapMeters),
+  };
 }
 
