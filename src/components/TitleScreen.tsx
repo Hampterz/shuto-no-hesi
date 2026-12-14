@@ -27,6 +27,7 @@ interface TitleScreenProps {
   onOpenSoloSetup: () => void;
   onOpenGarage: () => void;
   onStartSolo: () => void;
+  onTestKrillion?: () => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
@@ -45,6 +46,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onOpenSoloSetup,
   onOpenGarage,
   onStartSolo,
+  onTestKrillion,
 }) => {
   const [copiedTarget, setCopiedTarget] = useState<'local' | 'render' | null>(null);
   const preset = PLAYER_CAR_PRESETS[customization.model] ?? PLAYER_CAR_PRESETS.jdm_sport_99;
@@ -375,6 +377,18 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
         )}
       </div>
+
+      {/* Hidden bottom-right hover button to test Krillion Puffer Party */}
+      {onTestKrillion && (
+        <button
+          type="button"
+          onClick={onTestKrillion}
+          title="Test Krillion Puffer Party"
+          className="fixed bottom-4 right-4 z-30 pointer-events-auto opacity-0 hover:opacity-100 focus:opacity-100 transition-opacity duration-200 px-3 py-2 bg-[#071422]/95 border-2 border-[#38bdf8] text-[#fde047] font-pixel text-[8px] tracking-wider shadow-[0_0_18px_rgba(56,189,248,0.45)] cursor-pointer"
+        >
+          🐡 TEST KRILLION
+        </button>
+      )}
     </div>
   );
 };

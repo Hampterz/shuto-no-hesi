@@ -1085,6 +1085,15 @@ export default function App() {
     launchPlaying(0);
   }, [launchPlaying]);
 
+  const startKrillionTestSolo = useCallback(() => {
+    soundRef.current?.unlock();
+    const nextSettings: RoomSettings = { ...settingsRef.current, krillionEnabled: true };
+    settingsRef.current = nextSettings;
+    setRoomSettings(nextSettings);
+    startSoloGame();
+    krillionNextAtRef.current = 0.8;
+  }, [startSoloGame]);
+
   const handleOpenSoloSetup = useCallback(() => {
     soundRef.current?.unlock();
     setLobbyError('');
@@ -3467,6 +3476,7 @@ export default function App() {
             setGarageOpen(true);
           }}
           onStartSolo={startSoloGame}
+          onTestKrillion={startKrillionTestSolo}
         />
       )}
 
