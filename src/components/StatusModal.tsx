@@ -301,6 +301,58 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             </div>
           </SettingTooltip>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <SettingTooltip text="Enables hardware WebGL Multi-Sample Anti-Aliasing (MSAA) on your PC to smooth shimmering lane lines, guardrails, and distant taillights.">
+              <div className="p-2 border border-[#24324d] bg-[#0b1120] flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="block font-pixel text-[6px] text-cyan-200">
+                    ANTI-ALIASING (MSAA)
+                  </span>
+                  <span className="block font-retro text-[12px] text-slate-400 leading-tight">
+                    Smooth edges (rebuilds WebGL context)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="toggle-antialiasing"
+                  onClick={() => onGraphicsChange({ antialiasing: !Boolean(graphics.antialiasing) })}
+                  className={`px-2.5 py-1 border font-pixel text-[6px] shrink-0 ${
+                    graphics.antialiasing
+                      ? 'border-cyan-400 bg-[#102b44] text-cyan-200'
+                      : 'border-[#24324d] bg-[#090e1a] text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {graphics.antialiasing ? 'MSAA ON' : 'OFF'}
+                </button>
+              </div>
+            </SettingTooltip>
+
+            <SettingTooltip text="Hides leaderboard, banners, and non-essential HUD badges for clean highway driving and clips. Press [H] anytime in race!">
+              <div className="p-2 border border-[#24324d] bg-[#0b1120] flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="block font-pixel text-[6px] text-amber-200">
+                    MINIMAL CLEAN HUD [H]
+                  </span>
+                  <span className="block font-retro text-[12px] text-slate-400 leading-tight">
+                    Hides clutter/banners cleanly
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="toggle-minimal-hud"
+                  onClick={() => onGraphicsChange({ minimalHud: !Boolean(graphics.minimalHud) })}
+                  className={`px-2.5 py-1 border font-pixel text-[6px] shrink-0 ${
+                    graphics.minimalHud
+                      ? 'border-amber-400 bg-[#2d200d] text-amber-200'
+                      : 'border-[#24324d] bg-[#090e1a] text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {graphics.minimalHud ? 'CLEAN ON' : 'OFF'}
+                </button>
+              </div>
+            </SettingTooltip>
+          </div>
+
           <SettingTooltip text="Changes render resolution. Pick 1080P FHD or Native to match your screen with zero pixelation, or lower modes for retro style & higher FPS.">
             <div>
               <SettingRowHeader

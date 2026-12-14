@@ -40,6 +40,7 @@ interface GameHudProps {
   hud: HudSnapshot;
   minimapRef: React.RefObject<MinimapDataRef>;
   muted: boolean;
+  minimalHud?: boolean;
   isMobile?: boolean;
   isPortrait?: boolean;
   isCompactLandscape?: boolean;
@@ -83,6 +84,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   hud,
   minimapRef,
   muted,
+  minimalHud = false,
   isMobile = false,
   isPortrait = false,
   isCompactLandscape = false,
@@ -129,6 +131,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           ? '#fde047'
           : '#38bdf8';
   const showTelemetryStrip =
+    !minimalHud &&
     (hud.launchCountdownSec ?? 0) <= 0 &&
     (isTimedMode ||
       (!isCruiseMode &&
@@ -254,7 +257,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               </div>
             )}
           </div>
-        ) : !isCruiseMode ? (
+        ) : !isCruiseMode && !minimalHud ? (
           <div className="flex flex-col gap-1.5">
             <div
               className="pixel-panel px-2.5 py-2 w-[212px] sm:w-[252px] pointer-events-auto"
@@ -767,8 +770,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             </div>
           )}
 
-          {/* Event Callout Line — ONLY in 3rd-Person Chase (moved to top-right in Cockpit so Rearview Mirror stays 100% clear; SHOULDER CHEESE & JCT FORK banners removed!) */}
-          {(hud.launchCountdownSec ?? 0) <= 0 &&
+          {/* Event Callout Line — ONLY in 3rd-Person Chase (moved to top-right in Cockpit so Rearview Mirror stays 100% clear; hidden in Minimal HUD!) */}
+          {!minimalHud &&
+            (hud.launchCountdownSec ?? 0) <= 0 &&
             !isCockpit &&
             !isMobile &&
             hud.bannerVisible &&
@@ -794,7 +798,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         {/* TOP-RIGHT: Quick Action Bar (In Multiplayer, ONLY the Pause button!) + Score + Zone */}
         <div className="flex flex-col items-end gap-1.5 pointer-events-auto">
           <div className="flex items-center gap-1.5 flex-wrap justify-end" data-testid="hud-top-right-controls">
-            {!isMpMatch && (
+            {!isMpMatch && !minimalHud && (
               <>
                 <button
                   type="button"
@@ -907,7 +911,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               </div>
             )}
 
-            {!isCruiseMode && !isMobile && (
+            {!minimalHud && !isCruiseMode && !isMobile && (
               <div className="flex items-center gap-2.5">
                 <span className="font-pixel text-[9px] text-white tabular-nums">
                   {hud.score.toLocaleString()}
@@ -952,7 +956,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               </div>
             )}
 
-            {!isMobile && (
+            {!minimalHud && !isMobile && (
               <div className="font-pixel text-[6.5px] text-slate-300 flex items-center gap-1.5">
                 <span className="text-amber-200/90 hidden sm:inline">{mapMeta.shortLabel}</span>
                 <span className="text-slate-500 hidden sm:inline">·</span>
@@ -994,13 +998,16 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         <div className="flex items-end justify-between gap-2">
           {/* BOTTOM-LEFT: Highway Minimap in 3rd-Person only (1st-Person uses 3D in-car left-dash radar + windshield HUD!) */}
           <div className="flex items-end gap-2">
-            {hud.cameraMode !== 'cockpit' && <MinimapCanvas dataRef={minimapRef} />}
+            {!minimalHud && hud.cameraMode !== 'cockpit' && <MinimapCanvas dataRef={minimapRef} />}
 
-            {/* Compact Active Controls & Powerups Bar (Zero HAZ/LED bloat; MP-restricted G/X hidden!) */}
+            {/* Compact Active Controls & Powerups Bar (hidden in Minimal HUD unless C&R abilities active) */}
+            {(!minimalHud || isCopsRobbers) && (
             <div
               className="hidden md:flex items-center gap-1 flex-wrap max-w-[520px] pointer-events-auto bg-[#070b15]/72 border border-[#22304c]/80 px-1.5 py-1"
               data-testid="hud-controls-bar"
             >
+            {!minimalHud && (
+            <>
             {/* [F] High-Beam Flash (NPC Yield) */}
             <span
               className={`px-1.5 py-1 font-pixel text-[5.5px] border flex items-center gap-1 ${
@@ -1064,6 +1071,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               >
                 [X] {hud.drivetrain}
               </button>
+            )}
+            </>
             )}
 
             {/* COP POWERUPS: [K] Siren, [E] Siren EMP, [R] Pit Ram Burst */}
@@ -1157,6 +1166,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               </>
             )}
           </div>
+          )}
         </div>
 
         {/* BOTTOM-RIGHT: Telemetry Status Pills + Retro Tachometer & NOS */}
@@ -1204,26 +1214,26 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                   OVERHEAT · NOS LOCKED
                 </span>
               )}
-              {hud.rearGripLoss > 0.48 ? (
+              {!minimalHud && hud.rearGripLoss > 0.48 ? (
                 <span
                   className="px-1.5 py-0.5 bg-rose-950/95 border border-rose-400 font-pixel text-[6px] text-rose-200 animate-pulse"
                   data-testid="grip-lost-badge"
                 >
                   GRIP LOST! {Math.round((1 - hud.rearGripLoss) * 100)}%
                 </span>
-              ) : hud.isHandbraking ? (
+              ) : !minimalHud && hud.isHandbraking ? (
                 <span
                   className="px-1.5 py-0.5 bg-amber-950/90 border border-amber-400 font-pixel text-[6px] text-amber-200"
                   data-testid="handbrake-badge"
                 >
                   E-BRAKE DRIFT
                 </span>
-              ) : hud.tireSlip > 0.25 ? (
+              ) : !minimalHud && hud.tireSlip > 0.25 ? (
                 <span className="px-1.5 py-0.5 bg-rose-950/90 border border-rose-400 font-pixel text-[6px] text-rose-200">
                   TIRE SLIP
                 </span>
               ) : null}
-              {hud.isOncomingLane && (
+              {!minimalHud && hud.isOncomingLane && (
                 <span
                   className="px-1.5 py-0.5 bg-rose-950/95 border border-rose-400 font-pixel text-[6.5px] text-rose-200"
                   data-testid="oncoming-badge"
@@ -1231,17 +1241,17 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                   ONCOMING 2.2X!
                 </span>
               )}
-              {hud.isOnMedian && (
+              {!minimalHud && hud.isOnMedian && (
                 <span className="px-1.5 py-0.5 bg-amber-950/95 border border-amber-400 font-pixel text-[6px] text-amber-200">
                   DIVIDER STRIP
                 </span>
               )}
-              {hud.passiveMode && (
+              {!minimalHud && hud.passiveMode && (
                 <span className="px-1.5 py-0.5 bg-emerald-950/90 border border-emerald-400 font-pixel text-[6px] text-emerald-300">
                   PASSIVE GHOST
                 </span>
               )}
-              {hud.isDrafting && (
+              {!minimalHud && hud.isDrafting && (
                 <span
                   className="px-1.5 py-0.5 bg-sky-950/90 border border-sky-400 font-pixel text-[6px] text-sky-200"
                   data-testid="slipstream-badge"
@@ -1249,7 +1259,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                   SLIPSTREAM +{Math.round((hud.slipstreamCharge ?? 0.5) * 100)}% NOS
                 </span>
               )}
-              {hud.catchUpActive && (hud.catchUpBonusKmh ?? 0) > 0 && (
+              {!minimalHud && hud.catchUpActive && (hud.catchUpBonusKmh ?? 0) > 0 && (
                 <span
                   className="px-1.5 py-0.5 bg-emerald-950/90 border border-emerald-400 font-pixel text-[6px] text-emerald-200"
                   data-testid="catchup-badge"
@@ -1257,7 +1267,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                   CATCH-UP +{(hud.catchUpBonusKmh ?? 0).toFixed(0)} KM/H ({hud.catchUpGapMeters ?? 0}M BACK)
                 </span>
               )}
-              {hud.highBeamsOn && (
+              {!minimalHud && hud.highBeamsOn && (
                 <span className="px-1.5 py-0.5 bg-blue-950/90 border border-blue-300 font-pixel text-[6px] text-white">
                   HI-BEAM
                 </span>

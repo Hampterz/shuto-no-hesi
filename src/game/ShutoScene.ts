@@ -398,6 +398,7 @@ export class ShutoScene {
   private currentViewDistance: GraphicsSettings['viewDistance'] = 'far';
   private currentReflections: GraphicsSettings['reflections'] = 'high';
   private currentEyeComfort = false;
+  private currentAntialias = false;
   private camX = 0;
   private camY = 2.54;
   private camRoll = 0;
@@ -424,11 +425,13 @@ export class ShutoScene {
     overlayCanvas: HTMLCanvasElement,
     initialModel: PlayerCarModel,
     initialWeather: WeatherPreset,
-    initialResolution: PixelResolution
+    initialResolution: PixelResolution,
+    initialAntialias: boolean = false
   ) {
     this.container = container;
     this.overlayCanvas = overlayCanvas;
     this.overlayCtx = overlayCanvas.getContext('2d')!;
+    this.currentAntialias = Boolean(initialAntialias);
 
     this.isSoftwareGl = (() => {
       try {
@@ -444,21 +447,9 @@ export class ShutoScene {
       }
     })();
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: false,
-      powerPreference: 'high-performance',
-      preserveDrawingBuffer: false,
-    });
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.18;
-    this.renderer.setPixelRatio(1);
-    this.renderer.shadowMap.enabled = false;
+    this.renderer = this.createWebGLRenderer(this.currentAntialias, WEATHER_PRESETS[initialWeather].exposure);
 
     const canvas = this.renderer.domElement;
-    canvas.className = 'pixel-canvas w-full h-full block';
-    canvas.style.width = '100%';
-    canvas.style.height = '100%';
     container.innerHTML = '';
     container.appendChild(canvas);
 
@@ -2052,7 +2043,64 @@ export class ShutoScene {
     this.roadMat.needsUpdate = true;
   }
 
+  private createWebGLRenderer(antialias: boolean, exposure: number): THREE.WebGLRenderer {
+    const r = new THREE.WebGLRenderer({
+      antialias,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: false,
+    });
+    r.outputColorSpace = THREE.SRGBColorSpace;
+    r.toneMapping = THREE.ACESFilmicToneMapping;
+    r.toneMappingExposure = exposure;
+    r.setPixelRatio(1);
+    r.shadowMap.enabled = false;
+    const canvas = r.domElement;
+    canvas.className = 'pixel-canvas w-full h-full block';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    return r;
+  }
+
+  public setAntialias(enabled: boolean): void {
+    const target = Boolean(enabled);
+    if (this.disposed || this.currentAntialias === target) return;
+    const prevRenderer = this.renderer;
+    const prevCanvas = prevRenderer.domElement;
+    const prevEnv = this.scene.environment;
+    const exposure = WEATHER_PRESETS[this.currentWeather]?.exposure ?? 1.18;
+    try {
+      const nextRenderer = this.createWebGLRenderer(target, exposure);
+      const pmrem = new THREE.PMREMGenerator(nextRenderer);
+      const roomEnv = new RoomEnvironment();
+      this.scene.environment = pmrem.fromScene(roomEnv, 0.04).texture;
+      roomEnv.dispose();
+      pmrem.dispose();
+      if (prevEnv && prevEnv !== this.scene.environment) {
+        prevEnv.dispose();
+      }
+      this.unifiedMirrorTarget.texture.anisotropy = Math.min(
+        4,
+        nextRenderer.capabilities.getMaxAnisotropy()
+      );
+      if (prevCanvas.parentNode === this.container) {
+        this.container.replaceChild(nextRenderer.domElement, prevCanvas);
+      } else {
+        this.container.appendChild(nextRenderer.domElement);
+      }
+      this.renderer = nextRenderer;
+      this.currentAntialias = target;
+      this.setResolution(this.currentResolution);
+      prevRenderer.dispose();
+    } catch (err) {
+      console.warn('[ShutoScene] Unable to toggle WebGL anti-aliasing cleanly:', err);
+    }
+  }
+
   private applyGraphicsSettings(gfx: GraphicsSettings): void {
+    const targetAntialias = Boolean(gfx.antialiasing);
+    if (targetAntialias !== this.currentAntialias) {
+      this.setAntialias(targetAntialias);
+    }
     const eyeComfort = Boolean(gfx.eyeComfortMode);
     const effectiveResolution: PixelResolution = eyeComfort ? 'native' : gfx.resolution;
     if (effectiveResolution !== this.currentResolution) {
@@ -4203,126 +4251,185 @@ export class ShutoScene {
       ctx.restore();
     }
 
-    // 2. World-projected floating pixel player name tags (smoothed & screen-space de-overlapped!)
+    // 2. Smarter Rival Tags (fades near center lanes so road stays unobstructed) + Subtle Rear Danger Edge Arrows!
     if (state.phase !== 'title') {
-      ctx.font = 'bold 13px "Silkscreen", monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
+      const isMinimalHud = Boolean(state.graphics?.minimalHud);
+      if (!isMinimalHud) {
+        ctx.font = 'bold 8.5px "Silkscreen", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
 
-      interface TagCandidate {
-        sx: number;
-        anchorY: number;
-        bx: number;
-        by: number;
-        boxW: number;
-        boxH: number;
-        label: string;
-        tagColor: string;
-        depth: number;
+        interface TagCandidate {
+          sx: number;
+          anchorY: number;
+          bx: number;
+          by: number;
+          boxW: number;
+          boxH: number;
+          label: string;
+          tagColor: string;
+          depth: number;
+          centerProximityFade: number;
+        }
+
+        const candidates: TagCandidate[] = [];
+        for (let i = 0; i < state.remoteRacers.length; i++) {
+          const r = state.remoteRacers[i];
+          if (r.id === state.selfId || r.inLobby) continue;
+
+          const smoothed = this.remoteRigs.get(r.id);
+          const rx = smoothed ? smoothed.smoothX : r.x;
+          const rz = smoothed ? smoothed.smoothZ : r.z;
+
+          const relZ = -(rz - state.player.z);
+          if (relZ >= -2.5 || Math.abs(relZ) > 175) continue;
+
+          const curveX = roadCurveOffset(rz, mapId) - baseCurve;
+          const relY = roadElevationAtZ(rz, mapId) - baseElev;
+          _projVec.set(curveX + rx, relY + 2.42, relZ);
+          _projVec.project(this.camera);
+
+          if (_projVec.z < -1 || _projVec.z > 1) continue;
+
+          const sx = Math.round((_projVec.x * 0.5 + 0.5) * W);
+          const sy = Math.round((-_projVec.y * 0.5 + 0.5) * H);
+          if (sx < 40 || sx > W - 40 || sy < 24 || sy > H - 36) continue;
+
+          const distM = Math.round(Math.abs(relZ));
+          const roleTag = r.role === 'cop' ? 'COP ' : r.role === 'robber' ? 'OUTLAW ' : '';
+          const label = distM >= 45 ? `${roleTag}${r.name} ${distM}m` : `${roleTag}${r.name}`;
+          const tagCol =
+            r.role === 'cop' ? '#60a5fa' : r.role === 'robber' ? '#fb7185' : r.tagColor;
+          const textW = ctx.measureText(label).width;
+          const boxW = Math.ceil(textW + 10);
+          const boxH = 14;
+          const bx = Math.round(sx - boxW / 2);
+          const by = Math.round(sy - boxH - 8);
+          const inRoadCenter = Math.abs(sx - W * 0.5) < W * 0.14;
+          const centerProximityFade = inRoadCenter && distM > 50 ? 0.36 : 1.0;
+
+          candidates.push({
+            sx,
+            anchorY: sy,
+            bx,
+            by,
+            boxW,
+            boxH,
+            label,
+            tagColor: tagCol,
+            depth: -relZ,
+            centerProximityFade,
+          });
+        }
+
+        candidates.sort((a, b) => a.depth - b.depth);
+        const placed: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+
+        for (let i = 0; i < candidates.length; i++) {
+          const c = candidates[i];
+          let curBy = c.by;
+          for (let tries = 0; tries < 4; tries++) {
+            const x1 = c.bx - 3;
+            const x2 = c.bx + c.boxW + 3;
+            const y1 = curBy - 2;
+            const y2 = curBy + c.boxH + 6;
+            const overlaps = placed.some(
+              (p) => x1 < p.x2 && x2 > p.x1 && y1 < p.y2 && y2 > p.y1
+            );
+            if (!overlaps) break;
+            curBy = Math.max(82, curBy - (c.boxH + 6));
+          }
+          placed.push({
+            x1: c.bx - 3,
+            y1: curBy - 2,
+            x2: c.bx + c.boxW + 3,
+            y2: curBy + c.boxH + 6,
+          });
+
+          const distAbs = Math.abs(c.depth);
+          const alpha = (distAbs < 16 ? 0.42 : distAbs > 110 ? 0.5 : 0.72) * c.centerProximityFade;
+          ctx.save();
+          ctx.globalAlpha = alpha;
+
+          ctx.fillStyle = 'rgba(7, 11, 20, 0.48)';
+          ctx.fillRect(c.bx, curBy, c.boxW, c.boxH);
+          ctx.strokeStyle = c.tagColor;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(c.bx, curBy, c.boxW, c.boxH);
+
+          ctx.fillStyle = '#05070d';
+          ctx.fillText(c.label, c.sx + 1, curBy + c.boxH / 2 + 1);
+          ctx.fillStyle = c.tagColor;
+          ctx.fillText(c.label, c.sx, curBy + c.boxH / 2);
+
+          ctx.fillStyle = c.tagColor;
+          ctx.beginPath();
+          ctx.moveTo(c.sx - 3, curBy + c.boxH + 1);
+          ctx.lineTo(c.sx + 3, curBy + c.boxH + 1);
+          ctx.lineTo(c.sx, curBy + c.boxH + 4.5);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
       }
 
-      const candidates: TagCandidate[] = [];
-      ctx.font = 'bold 9px "Silkscreen", monospace';
+      // Subtle Rear / Blind-Spot Screen-Edge Danger Arrows (flashes ONLY for fast-closing rivals or nearby player/AI cops behind!)
+      const isCrownHunt = Boolean(state.crownHolderId && state.crownHolderId === state.selfId);
       for (let i = 0; i < state.remoteRacers.length; i++) {
         const r = state.remoteRacers[i];
         if (r.id === state.selfId || r.inLobby) continue;
-
         const smoothed = this.remoteRigs.get(r.id);
         const rx = smoothed ? smoothed.smoothX : r.x;
         const rz = smoothed ? smoothed.smoothZ : r.z;
+        const behindDist = state.player.z - rz;
+        if (behindDist < 2 || behindDist > 135) continue;
 
-        const relZ = -(rz - state.player.z);
-        if (Math.abs(relZ) < 2.5 || Math.abs(relZ) > 260) continue;
+        const isCopThreat = r.role === 'cop';
+        const closingKmh = r.speedKmh - state.player.speedKmh;
+        const isThreat =
+          (isCopThreat && behindDist <= 125) ||
+          (isCrownHunt && behindDist <= 95) ||
+          behindDist <= 42 ||
+          (closingKmh >= 10 && behindDist <= 105);
+        if (!isThreat) continue;
 
-        const curveX = roadCurveOffset(rz, mapId) - baseCurve;
-        const relY = roadElevationAtZ(rz, mapId) - baseElev;
-        _projVec.set(curveX + rx, relY + 2.18, relZ);
-        _projVec.project(this.camera);
+        const latRatio = Math.max(-1, Math.min(1, (rx - state.player.x) / 9.5));
+        const arrowX = Math.round(W * 0.5 + latRatio * Math.min(260, W * 0.25));
+        const arrowY = H - 24;
+        const closeness = Math.max(0.2, Math.min(1, 1 - behindDist / 135));
+        const pulse = 0.65 + 0.35 * Math.sin(state.elapsedSec * (behindDist < 35 ? 15 : 8) + i);
+        const threatColor = isCopThreat
+          ? Math.floor(state.elapsedSec * 7.5) % 2 === 0
+            ? '#ef4444'
+            : '#60a5fa'
+          : isCrownHunt
+            ? '#fde047'
+            : r.tagColor;
 
-        if (_projVec.z < -1 || _projVec.z > 1) continue;
-
-        const sx = Math.round((_projVec.x * 0.5 + 0.5) * W);
-        const sy = Math.round((-_projVec.y * 0.5 + 0.5) * H);
-        if (sx < 40 || sx > W - 40 || sy < 24 || sy > H - 36) continue;
-
-        const distM = Math.round(Math.abs(relZ));
-        const roleTag = r.role === 'cop' ? 'COP ' : r.role === 'robber' ? 'OUTLAW ' : '';
-        const label = distM >= 55 ? `${roleTag}${r.name} ${distM}m` : `${roleTag}${r.name}`;
-        const tagCol =
-          r.role === 'cop' ? '#60a5fa' : r.role === 'robber' ? '#fb7185' : r.tagColor;
-        const textW = ctx.measureText(label).width;
-        const boxW = Math.ceil(textW + 12);
-        const boxH = 16;
-        const bx = Math.round(sx - boxW / 2);
-        const by = Math.round(sy - boxH - 8);
-
-        candidates.push({
-          sx,
-          anchorY: sy,
-          bx,
-          by,
-          boxW,
-          boxH,
-          label,
-          tagColor: tagCol,
-          depth: -relZ,
-        });
-      }
-
-      candidates.sort((a, b) => a.depth - b.depth);
-      const placed: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-
-      for (let i = 0; i < candidates.length; i++) {
-        const c = candidates[i];
-        let curBy = c.by;
-        for (let tries = 0; tries < 4; tries++) {
-          const x1 = c.bx - 3;
-          const x2 = c.bx + c.boxW + 3;
-          const y1 = curBy - 2;
-          const y2 = curBy + c.boxH + 6;
-          const overlaps = placed.some(
-            (p) => x1 < p.x2 && x2 > p.x1 && y1 < p.y2 && y2 > p.y1
-          );
-          if (!overlaps) break;
-          curBy = Math.max(82, curBy - (c.boxH + 6));
-        }
-        placed.push({
-          x1: c.bx - 3,
-          y1: curBy - 2,
-          x2: c.bx + c.boxW + 3,
-          y2: curBy + c.boxH + 6,
-        });
-
-        // Distance-aware translucency so tags never obscure nearby cars or traffic gaps
-        const distAbs = Math.abs(c.depth);
-        const alpha = distAbs < 16 ? 0.44 : distAbs > 140 ? 0.62 : 0.80;
         ctx.save();
-        ctx.globalAlpha = alpha;
-
-        ctx.fillStyle = 'rgba(7, 11, 20, 0.56)';
-        ctx.fillRect(c.bx, curBy, c.boxW, c.boxH);
-        ctx.strokeStyle = c.tagColor;
-        ctx.lineWidth = 1;
-        ctx.strokeRect(c.bx, curBy, c.boxW, c.boxH);
-
-        ctx.fillStyle = '#05070d';
-        ctx.fillText(c.label, c.sx + 1, curBy + c.boxH / 2 + 1);
-        ctx.fillStyle = c.tagColor;
-        ctx.fillText(c.label, c.sx, curBy + c.boxH / 2);
-
-        // Compact pointer chevron cleanly tucked right beneath the pill
-        ctx.fillStyle = c.tagColor;
+        ctx.globalAlpha = Math.min(0.92, (0.45 + closeness * 0.45) * pulse);
+        ctx.fillStyle = threatColor;
+        ctx.strokeStyle = 'rgba(5, 7, 13, 0.9)';
+        ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.moveTo(c.sx - 3.5, curBy + c.boxH + 1);
-        ctx.lineTo(c.sx + 3.5, curBy + c.boxH + 1);
-        ctx.lineTo(c.sx, curBy + c.boxH + 5);
+        ctx.moveTo(arrowX, arrowY + 7);
+        ctx.lineTo(arrowX - 7, arrowY - 4);
+        ctx.lineTo(arrowX, arrowY - 1);
+        ctx.lineTo(arrowX + 7, arrowY - 4);
         ctx.closePath();
+        ctx.stroke();
         ctx.fill();
+
+        ctx.font = 'bold 8px "Silkscreen", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = threatColor;
+        ctx.fillText(`${Math.round(behindDist)}m`, arrowX, arrowY - 6);
         ctx.restore();
       }
 
-      // 3. Non-blocking compact score/event ticker tucked under top-right score HUD (never covers road center!)
-      const recentPopups = state.popups.slice(-2);
+      // 3. Non-blocking compact score/event ticker tucked under top-right score HUD (hidden in Minimal HUD)
+      const recentPopups = isMinimalHud ? [] : state.popups.slice(-2);
       let tickerRow = 0;
       for (let i = recentPopups.length - 1; i >= 0; i--) {
         const pop = recentPopups[i];

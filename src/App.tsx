@@ -1565,6 +1565,10 @@ export default function App() {
         toggleMute();
         return;
       }
+      if (e.code === 'KeyH' && !e.repeat && (phaseRef.current === 'playing' || phaseRef.current === 'paused')) {
+        handleGraphicsPatch({ minimalHud: !Boolean(graphicsRef.current.minimalHud) });
+        return;
+      }
       if (e.code === 'KeyV' && !e.repeat) {
         cycleWeather();
         return;
@@ -1694,6 +1698,7 @@ export default function App() {
     cycleDensity,
     cycleWeather,
     handleCycleSpectator,
+    handleGraphicsPatch,
     resetRunState,
     startSoloGame,
     toggleCameraMode,
@@ -1737,7 +1742,8 @@ export default function App() {
       overlayEl,
       customizationRef.current.model,
       settingsRef.current.weather,
-      graphicsRef.current.resolution
+      graphicsRef.current.resolution,
+      Boolean(graphicsRef.current.antialiasing)
     );
     sceneRef.current = scene;
     startBackgroundGlbDeviceCache(() => phaseRef.current !== 'playing');
@@ -3708,6 +3714,7 @@ export default function App() {
           hud={hud}
           minimapRef={minimapDataRef}
           muted={muted}
+          minimalHud={Boolean(graphics.minimalHud)}
           isMobile={mobileDevice.isMobile}
           isPortrait={mobileDevice.isPortrait}
           isCompactLandscape={mobileDevice.isCompactLandscape}

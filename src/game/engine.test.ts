@@ -3976,6 +3976,8 @@ test('high-speed boost preserves ahead traffic with zero visible pop-in and JCT 
 
 test('catch-up buff is toggleable, strictly non-permanent, and eyeComfortMode defaults off', () => {
   assert.equal(DEFAULT_GRAPHICS_SETTINGS.eyeComfortMode, false);
+  assert.equal(DEFAULT_GRAPHICS_SETTINGS.antialiasing, false);
+  assert.equal(DEFAULT_GRAPHICS_SETTINGS.minimalHud, false);
   assert.equal(DEFAULT_ROOM_SETTINGS.catchUpEnabled, false);
 
   const p = createInitialPlayerState();

@@ -1258,6 +1258,57 @@ export const GaragePanel: React.FC<GaragePanelProps> = ({
                     </button>
                   </div>
                 </SettingTooltip>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <SettingTooltip text="Enables hardware WebGL Multi-Sample Anti-Aliasing (MSAA) to eliminate jagged edge shimmer on thin guardrails and far cars.">
+                    <div className="bg-[#0d1424] border border-[#22304c] p-3 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="block font-pixel text-[7px] text-cyan-300">
+                          WEBGL ANTI-ALIASING
+                        </span>
+                        <span className="font-retro text-[13px] text-slate-400 block">
+                          Hardware MSAA edge smoothing
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="garage-toggle-antialiasing"
+                        onClick={() => onGraphicsChange({ antialiasing: !Boolean(graphics.antialiasing) })}
+                        className={`px-3 py-1.5 border-2 font-pixel text-[6.5px] shrink-0 ${
+                          graphics.antialiasing
+                            ? 'border-cyan-400 bg-[#102b44] text-cyan-200'
+                            : 'border-[#24324d] bg-[#090e1a] text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {graphics.antialiasing ? 'MSAA ON' : 'OFF'}
+                      </button>
+                    </div>
+                  </SettingTooltip>
+                  <SettingTooltip text="Hides leaderboard, score banners, and clutter pills during driving (toggle anytime with [H]).">
+                    <div className="bg-[#0d1424] border border-[#22304c] p-3 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="block font-pixel text-[7px] text-amber-300">
+                          MINIMAL CLEAN HUD [H]
+                        </span>
+                        <span className="font-retro text-[13px] text-slate-400 block">
+                          Clean night-highway view
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="garage-toggle-minimal-hud"
+                        onClick={() => onGraphicsChange({ minimalHud: !Boolean(graphics.minimalHud) })}
+                        className={`px-3 py-1.5 border-2 font-pixel text-[6.5px] shrink-0 ${
+                          graphics.minimalHud
+                            ? 'border-amber-400 bg-[#2d200d] text-amber-200'
+                            : 'border-[#24324d] bg-[#090e1a] text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {graphics.minimalHud ? 'CLEAN ON' : 'OFF'}
+                      </button>
+                    </div>
+                  </SettingTooltip>
+                </div>
                 <SettingTooltip text="Controls the internal rendering sharpness. 16-Bit gives a retro look & highest FPS; 1080P FHD & Native match your display without pixelation.">
                   <div className="bg-[#0d1424] border border-[#22304c] p-3 space-y-2">
                     <div>

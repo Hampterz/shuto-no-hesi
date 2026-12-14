@@ -152,6 +152,8 @@ export interface GraphicsSettings {
   windshieldHud: boolean;
   rainEffects: boolean;
   eyeComfortMode: boolean;
+  antialiasing: boolean;
+  minimalHud: boolean;
 }
 
 export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
@@ -164,6 +166,8 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
   windshieldHud: true,
   rainEffects: true,
   eyeComfortMode: false,
+  antialiasing: false,
+  minimalHud: false,
 };
 
 export type PvpCaughtMode = 'turn_cop' | 'spectate';
