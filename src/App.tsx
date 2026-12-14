@@ -1516,13 +1516,12 @@ export default function App() {
         }
         if (e.code === 'KeyJ' && !e.repeat) {
           const curMode = settingsRef.current.gameMode;
-          if (curMode === 'cops_robbers' || curMode === 'cops_robbers_pvp') {
-            if (playerRoleRef.current === 'robber') {
-              triggerRobberJammer();
-            }
-            return;
+          if (
+            (curMode === 'cops_robbers' || curMode === 'cops_robbers_pvp') &&
+            playerRoleRef.current === 'robber'
+          ) {
+            triggerRobberJammer();
           }
-          handleTeleportToPack();
           return;
         }
         if (

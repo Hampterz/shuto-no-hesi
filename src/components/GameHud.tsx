@@ -357,7 +357,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               >
                 <span className="flex items-center gap-1.5">
                   <Navigation className="w-3 h-3 text-[#fde047]" />
-                  JOIN PACK [J]
+                  JOIN PACK
                 </span>
                 <span className="font-retro text-[13px] text-[#fde047]">
                   {hud.packGapMeters}M GAP
