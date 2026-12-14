@@ -35,8 +35,8 @@ const PixelShrimpPedestal: React.FC<{
       />
     )}
     <svg
-      width="74"
-      height="62"
+      width="108"
+      height="92"
       viewBox="0 0 18 16"
       className="relative z-10"
       style={{ imageRendering: 'pixelated' }}
@@ -69,15 +69,16 @@ const PixelShrimpPedestal: React.FC<{
 const PixelPufferfish: React.FC<{
   angleDeg: number;
   progress: number; // 0 = fresh turn, 1 = about to explode
+  pulseScale: number;
   shakeX: number;
   shakeY: number;
-}> = ({ angleDeg, progress, shakeX, shakeY }) => {
+}> = ({ angleDeg, progress, pulseScale, shakeX, shakeY }) => {
   const clamped = Math.max(0, Math.min(1, progress));
-  // Smooth inflation curve: grows bigger and bigger as time runs out
-  const scale = 0.78 + clamped * 0.86;
-  // Red danger phase in final ~28% of the turn
-  const redPhase = clamped > 0.72 ? (clamped - 0.72) / 0.28 : 0;
-  const isDangerRed = redPhase > 0.15;
+  // Continuous, dramatic growth every second: starts compact (0.72x) and swells huge (1.78x) before popping!
+  const scale = (0.72 + clamped * 1.06) * pulseScale;
+  // Red danger phase in final ~32% of the turn
+  const redPhase = clamped > 0.68 ? (clamped - 0.68) / 0.32 : 0;
+  const isDangerRed = redPhase > 0.12;
 
   // Dynamic pixel palette: golden-olive -> hot orange -> danger crimson before pop
   const bodyDark = redPhase > 0.55 ? '#991b1b' : isDangerRed ? '#c2410c' : '#a16207';
@@ -105,8 +106,8 @@ const PixelPufferfish: React.FC<{
         />
       )}
       <svg
-        width="104"
-        height="118"
+        width="136"
+        height="154"
         viewBox="0 0 32 36"
         className="relative z-10"
         style={{
@@ -194,10 +195,12 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
   const [inputVal, setInputVal] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  // Smooth 60fps local timer interpolation so pufferfish inflation & fuse ring are never choppy
-  const turnSyncRef = useRef<{ baseSec: number; syncedAt: number }>({
-    baseSec: krillionState.turnRemainingSec,
-    syncedAt: performance.now(),
+  // Smooth 60fps local timer interpolation keyed ONLY on turn identity so inflation never stutters or resets
+  const turnKey = `${krillionState.roundNumber}-${krillionState.turnIndex}-${krillionState.turnPlayerId}`;
+  const turnSyncRef = useRef<{ key: string; startAt: number; totalSec: number }>({
+    key: '',
+    startAt: performance.now(),
+    totalSec: Math.max(1, krillionState.turnTotalSec || 8),
   });
   const [liveClock, setLiveClock] = useState<{ remaining: number; now: number }>(() => ({
     remaining: krillionState.turnRemainingSec,
@@ -205,18 +208,21 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
   }));
 
   useEffect(() => {
+    const totalSec = Math.max(1, krillionState.turnTotalSec || 8);
+    const alreadyElapsed = Math.max(0, totalSec - krillionState.turnRemainingSec);
     turnSyncRef.current = {
-      baseSec: krillionState.turnRemainingSec,
-      syncedAt: performance.now(),
+      key: turnKey,
+      startAt: performance.now() - alreadyElapsed * 1000,
+      totalSec,
     };
-  }, [krillionState.turnRemainingSec, krillionState.turnIndex, krillionState.roundNumber]);
+  }, [turnKey]);
 
   useEffect(() => {
     if (!krillionState.active) return;
     let raf = 0;
     const tick = (now: number) => {
-      const elapsed = Math.max(0, (now - turnSyncRef.current.syncedAt) / 1000);
-      const remaining = Math.max(0, turnSyncRef.current.baseSec - elapsed);
+      const elapsed = Math.max(0, (now - turnSyncRef.current.startAt) / 1000);
+      const remaining = Math.max(0, turnSyncRef.current.totalSec - elapsed);
       setLiveClock({ remaining, now });
       raf = requestAnimationFrame(tick);
     };
@@ -281,11 +287,12 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
   const turnRemaining = liveClock.remaining;
   const turnPct = Math.max(0, Math.min(100, (turnRemaining / turnTotal) * 100));
   const inflationProgress = 1 - turnPct / 100;
-  const urgent = inflationProgress >= 0.72;
-  const shakeAmp = inflationProgress > 0.55 ? (inflationProgress - 0.55) * 11 : 0;
-  const shakeX = shakeAmp > 0 ? Math.sin(liveClock.now * 0.055) * shakeAmp : 0;
-  const shakeY = shakeAmp > 0 ? Math.cos(liveClock.now * 0.072) * (shakeAmp * 0.65) : 0;
-  const ringCircumference = 2 * Math.PI * 28;
+  const urgent = inflationProgress >= 0.68;
+  const pulseScale = 1 + Math.sin(liveClock.now * (urgent ? 0.018 : 0.008)) * (urgent ? 0.045 : 0.025);
+  const shakeAmp = inflationProgress > 0.5 ? (inflationProgress - 0.5) * 16 : 0;
+  const shakeX = shakeAmp > 0 ? Math.sin(liveClock.now * 0.06) * shakeAmp : 0;
+  const shakeY = shakeAmp > 0 ? Math.cos(liveClock.now * 0.078) * (shakeAmp * 0.7) : 0;
+  const ringCircumference = 2 * Math.PI * 34;
   const ringOffset = ringCircumference * (1 - turnPct / 100);
 
   return (
@@ -295,7 +302,7 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
     >
       {/* Large Underwater Pixel Puffer Party Arena */}
       <div
-        className="w-full max-w-[920px] h-[min(88vh,740px)] flex flex-col justify-between relative overflow-hidden border-2 border-[#3b608f] shadow-[0_0_50px_rgba(8,20,40,0.88)] pointer-events-auto"
+        className="w-[96vw] max-w-[1140px] h-[92vh] max-h-[860px] flex flex-col justify-between relative overflow-hidden border-2 border-[#3b608f] shadow-[0_0_50px_rgba(8,20,40,0.9)] pointer-events-auto"
         style={{
           background:
             'radial-gradient(circle at 50% 48%, rgba(30,68,112,0.92) 0%, rgba(16,38,68,0.95) 55%, rgba(9,21,41,0.97) 100%)',
@@ -311,27 +318,27 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
         />
 
         {/* Top-Right Auto-Cruise Status */}
-        <div className="absolute top-3 right-3.5 z-20 flex items-center gap-2">
-          <span className="px-2.5 py-1 bg-emerald-950/90 border border-emerald-400/70 font-pixel text-[8px] text-emerald-300">
+        <div className="absolute top-3.5 right-4 z-20 flex items-center gap-2.5">
+          <span className="px-3 py-1 bg-emerald-950/90 border border-emerald-400/70 font-pixel text-[10px] text-emerald-300">
             AUTO-CRUISE ON
           </span>
-          <span className="px-2.5 py-1 bg-[#0a1324]/90 border border-[#2f4b75] font-pixel text-[8px] text-cyan-200 tabular-nums">
+          <span className="px-3 py-1 bg-[#0a1324]/90 border border-[#2f4b75] font-pixel text-[10px] text-cyan-200 tabular-nums">
             ROUND {krillionState.remainingSec.toFixed(0)}S
           </span>
         </div>
 
         {/* Top Category Prompt Card */}
-        <div className="relative z-10 px-4 pt-4 sm:pt-5 flex justify-center">
-          <div className="w-full max-w-[740px] bg-[#0b1322]/94 border-2 border-[#2b4268] px-5 py-3.5 shadow-[0_6px_0_rgba(5,9,18,0.75)]">
-            <div className="font-pixel text-[9px] sm:text-[10px] text-rose-400 tracking-widest mb-1.5">
+        <div className="relative z-10 px-5 pt-5 flex justify-center">
+          <div className="w-full max-w-[840px] bg-[#0b1322]/94 border-2 border-[#2b4268] px-6 py-4 shadow-[0_6px_0_rgba(5,9,18,0.75)]">
+            <div className="font-pixel text-[11px] sm:text-[12px] text-rose-400 tracking-widest mb-1.5">
               CATEGORY #{krillionState.roundNumber}
             </div>
-            <h3 className="font-pixel text-[18px] sm:text-[23px] text-white leading-snug tracking-wide">
+            <h3 className="font-pixel text-[22px] sm:text-[29px] text-white leading-snug tracking-wide">
               {krillionState.prompt}
             </h3>
-            <div className="font-retro text-[16px] sm:text-[17px] text-slate-300 mt-1.5 flex items-center justify-between gap-2">
+            <div className="font-retro text-[19px] sm:text-[22px] text-slate-300 mt-1.5 flex items-center justify-between gap-3">
               <span>▼ any valid answer passes the puffer · no repeats ▼</span>
-              <span className="text-amber-300 font-pixel text-[10px] sm:text-[11px]">
+              <span className="text-amber-300 font-pixel text-[12px] sm:text-[14px]">
                 YOU: {selfScore.score} PTS
               </span>
             </div>
@@ -345,6 +352,7 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
             <PixelPufferfish
               angleDeg={activeAngleDeg}
               progress={inflationProgress}
+              pulseScale={pulseScale}
               shakeX={shakeX}
               shakeY={shakeY}
             />
@@ -365,10 +373,10 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
                 data-testid={`krillion-shrimp-${isSelf ? 'self' : p.id}`}
               >
                 {/* Live typing box (ONLY on active player's turn) OR submitted answer above shrimp */}
-                <div className="min-h-[30px] mb-1.5 flex items-center justify-center">
+                <div className="min-h-[38px] mb-2 flex items-center justify-center">
                   {isTurn ? (
                     <div
-                      className="px-3 py-1.5 bg-[#080f1e]/95 border-2 border-rose-400 font-pixel text-[11px] sm:text-[12px] text-white min-w-[125px] max-w-[240px] text-center truncate shadow-[0_2px_10px_rgba(244,63,94,0.4)]"
+                      className="px-4 py-1.5 bg-[#080f1e]/95 border-2 border-rose-400 font-pixel text-[14px] sm:text-[16px] text-white min-w-[150px] max-w-[280px] text-center truncate shadow-[0_2px_12px_rgba(244,63,94,0.45)]"
                       data-testid="krillion-active-typing-box"
                     >
                       {(isSelf ? inputVal : p.liveTyping) ? (
@@ -382,7 +390,7 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
                     </div>
                   ) : p.lastAnswer ? (
                     <div
-                      className="px-3 py-1 bg-[#091224]/92 border-2 font-pixel text-[10px] sm:text-[11px] truncate max-w-[220px]"
+                      className="px-4 py-1.5 bg-[#091224]/92 border-2 font-pixel text-[13px] sm:text-[15px] truncate max-w-[260px]"
                       style={{ borderColor: tierColor, color: tierColor }}
                       data-testid="krillion-last-answer"
                     >
@@ -394,20 +402,20 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
                 <PixelShrimpPedestal active={isTurn} eliminated={eliminated} />
 
                 {/* Name + Hearts + Score underneath pedestal */}
-                <div className="mt-1.5 flex flex-col items-center">
+                <div className="mt-2 flex flex-col items-center">
                   <span
-                    className={`font-pixel text-[10px] sm:text-[11.5px] tracking-wide ${
+                    className={`font-pixel text-[13px] sm:text-[15px] tracking-wide ${
                       isTurn ? 'text-rose-300' : isSelf ? 'text-cyan-200' : 'text-slate-100'
                     }`}
                   >
                     {p.name}
                     {p.score > 0 ? ` · ${p.score}` : ''}
                   </span>
-                  <div className="flex items-center gap-1 mt-1">
+                  <div className="flex items-center gap-1.5 mt-1">
                     {Array.from({ length: KRILLION_ROUND_HEARTS }).map((_, idx) => (
                       <Heart
                         key={idx}
-                        className={`w-4 h-4 ${
+                        className={`w-5 h-5 sm:w-6 sm:h-6 ${
                           idx < p.heartsLeft ? 'text-rose-400 fill-rose-500' : 'text-slate-700'
                         }`}
                       />
@@ -420,16 +428,16 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
         </div>
 
         {/* Bottom Turn Indicator, Feedback, Fuse Gauge & Input Bar */}
-        <div className="relative z-20 px-4 sm:px-6 pb-4 space-y-2">
+        <div className="relative z-20 px-5 sm:px-7 pb-5 space-y-2.5">
           <div className="flex items-center justify-between px-1">
-            <span className="font-pixel text-[10px] sm:text-[11px] text-rose-300">
+            <span className="font-pixel text-[12px] sm:text-[14px] text-rose-300">
               {isMyTurn
                 ? `▸ your puffer · ${turnRemaining.toFixed(1)}s`
                 : `▸ ${activePlayer?.name ?? 'RIVAL'}'s puffer · ${turnRemaining.toFixed(1)}s`}
             </span>
             {feedback && (
               <span
-                className={`font-retro text-[17px] sm:text-[19px] ${
+                className={`font-retro text-[21px] sm:text-[24px] ${
                   feedback.ok ? 'text-emerald-300' : 'text-amber-300'
                 }`}
                 data-testid="krillion-feedback"
@@ -442,34 +450,34 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
             )}
           </div>
 
-          <form onSubmit={handleSubmit} className="flex items-center gap-3">
+          <form onSubmit={handleSubmit} className="flex items-center gap-3.5">
             {/* Circular Radial Fuse & Hearts Dial */}
-            <div className="relative w-16 h-16 shrink-0 flex items-center justify-center">
-              <svg width="64" height="64" className="-rotate-90">
+            <div className="relative w-20 h-20 shrink-0 flex items-center justify-center">
+              <svg width="80" height="80" className="-rotate-90">
                 <circle
-                  cx="32"
-                  cy="32"
-                  r="28"
+                  cx="40"
+                  cy="40"
+                  r="34"
                   fill="#080f1e"
                   stroke="#1f3152"
-                  strokeWidth="4"
+                  strokeWidth="5"
                 />
                 <circle
-                  cx="32"
-                  cy="32"
-                  r="28"
+                  cx="40"
+                  cy="40"
+                  r="34"
                   fill="none"
                   stroke={urgent ? '#ef4444' : '#38bdf8'}
-                  strokeWidth="4"
+                  strokeWidth="5"
                   strokeDasharray={ringCircumference}
                   strokeDashoffset={ringOffset}
                 />
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center leading-none">
-                <span className="font-pixel text-[10px] text-rose-400">
+                <span className="font-pixel text-[13px] text-rose-400">
                   ♥{selfScore.heartsLeft}
                 </span>
-                <span className="font-pixel text-[8px] text-slate-200 mt-1 tabular-nums">
+                <span className="font-pixel text-[10px] text-slate-200 mt-1 tabular-nums">
                   {turnRemaining.toFixed(1)}s
                 </span>
               </div>
@@ -496,7 +504,7 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
                     ? 'your puffer - type!'
                     : `waiting for ${activePlayer?.name ?? 'rival'}...`
               }
-              className={`flex-1 bg-[#080f1e]/95 border-2 px-4 py-3 font-pixel text-[12px] sm:text-[13px] text-white outline-none transition-colors disabled:opacity-55 ${
+              className={`flex-1 bg-[#080f1e]/95 border-2 px-5 py-4 font-pixel text-[15px] sm:text-[17px] text-white outline-none transition-colors disabled:opacity-55 ${
                 isMyTurn
                   ? 'border-[#38bdf8] focus:border-[#fde047]'
                   : 'border-[#253a5e]'
@@ -507,10 +515,10 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
             <button
               type="submit"
               disabled={!isMyTurn || puffedOut || !inputVal.trim()}
-              className="px-5 py-3 bg-[#7f2d45] hover:bg-[#9f3756] border-2 border-rose-400/70 font-pixel text-[11px] text-white flex items-center gap-2 disabled:opacity-40"
+              className="px-7 py-4 bg-[#7f2d45] hover:bg-[#9f3756] border-2 border-rose-400/70 font-pixel text-[13px] sm:text-[14px] text-white flex items-center gap-2 disabled:opacity-40"
               data-testid="krillion-submit-btn"
             >
-              <Send className="w-4 h-4" />
+              <Send className="w-5 h-5" />
               SEND
             </button>
           </form>
