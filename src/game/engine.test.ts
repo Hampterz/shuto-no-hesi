@@ -3484,6 +3484,78 @@ test('PvP cop interceptors share identical tuned performance and PvP robbers hea
   assert.ok(slowHeal80.hp > 50 && slowHeal80.hp <= 52, `PvP robber should heal slowly (got ${slowHeal80.hp})`);
 });
 
+test('JCT separator zones balance both split branches and actively prevent 2-lane rolling blocks', () => {
+  const rand = makeSeededRand(7788);
+  const traffic = createTrafficState();
+  // Approach Shibaura JCT fork (300m..900m on shuto_c1)
+  seedInitialTraffic(traffic, 220, 'adaptive', rand, 'shuto_c1', 'adaptive');
+  for (let i = 0; i < 80; i++) {
+    stepTrafficAI(traffic, 220 + i * 2.5, 'adaptive', 1 / 20, rand, 210, 0, false, {
+      mapId: 'shuto_c1',
+      trafficSpeed: 'adaptive',
+      roadSplitsEnabled: true,
+    });
+  }
+
+  const leftForkCars = traffic.npcs.filter(
+    (n) => !n.isOncoming && n.z >= 370 && n.z <= 830 && (n.lane === 0 || n.lane === 1)
+  );
+  const rightForkCars = traffic.npcs.filter(
+    (n) => !n.isOncoming && n.z >= 370 && n.z <= 830 && (n.lane === 3 || n.lane === 4)
+  );
+  assert.ok(leftForkCars.length >= 2, `Left split branch should have cars (got ${leftForkCars.length})`);
+  assert.ok(rightForkCars.length >= 2, `Right split branch should have cars (got ${rightForkCars.length})`);
+
+  // Explicitly create a worst-case 2-car rolling side-by-side bottleneck in [0, 1] inside the fork
+  const pairTraffic = createTrafficState();
+  const slowA = spawnNpcAt(pairTraffic, 0, 500, 'box_truck', rand, 'shuto_c1', 'standard', { roadSplitsEnabled: true });
+  const slowB = spawnNpcAt(pairTraffic, 1, 501, 'sedan', rand, 'shuto_c1', 'standard', { roadSplitsEnabled: true });
+  slowA.speedKmh = 64;
+  slowA.baseSpeedKmh = 64;
+  slowB.speedKmh = 66;
+  slowB.baseSpeedKmh = 66;
+
+  for (let i = 0; i < 100; i++) {
+    stepTrafficAI(pairTraffic, 420 + i * 0.9, 'adaptive', 1 / 20, rand, 210, 0, false, {
+      mapId: 'shuto_c1',
+      roadSplitsEnabled: true,
+    });
+  }
+  const splitGap = Math.abs(slowA.z - slowB.z);
+  assert.ok(splitGap >= 24, `Rolling split-lane cars must open a real weave gap (got ${splitGap.toFixed(1)}m)`);
+});
+
+test('adaptive traffic with oncoming stays dense without huge dead gaps while preserving weave paths', () => {
+  const rand = makeSeededRand(55123);
+  const traffic = createTrafficState();
+  seedInitialTraffic(traffic, 0, 'adaptive', rand, 'shuto_c1', 'adaptive', undefined, true);
+
+  let playerZ = 0;
+  let worstMaxGap = 0;
+  let minMainAhead = Infinity;
+  for (let step = 0; step < 240; step++) {
+    playerZ += 3.6; // ~260 km/h at 20Hz
+    stepTrafficAI(traffic, playerZ, 'adaptive', 1 / 20, rand, 260, 0, false, {
+      mapId: 'shuto_c1',
+      trafficSpeed: 'adaptive',
+      oncomingTraffic: true,
+    });
+    if (step > 20 && step % 20 === 0) {
+      const aheadMain = traffic.npcs
+        .filter((n) => !n.isOncoming && !n.isRoadblock && n.z >= playerZ + 25 && n.z <= playerZ + 600)
+        .sort((a, b) => a.z - b.z);
+      if (aheadMain.length < minMainAhead) minMainAhead = aheadMain.length;
+      let prevZ = playerZ + 25;
+      for (const car of aheadMain) {
+        worstMaxGap = Math.max(worstMaxGap, car.z - prevZ);
+        prevZ = car.z;
+      }
+    }
+  }
+  assert.ok(minMainAhead >= 20, `Adaptive mode with oncoming must keep dense main traffic ahead (min=${minMainAhead})`);
+  assert.ok(worstMaxGap < 120, `Adaptive mode must avoid huge empty dead zones (worst gap=${worstMaxGap.toFixed(1)}m)`);
+});
+
 
 
 

@@ -38,43 +38,43 @@ export interface DensityProfile {
 
 export const DENSITY_PROFILES: Record<TrafficDensity, DensityProfile> = {
   light: {
-    maxNpcs: 16,
-    spawnIntervalMin: 24,
-    spawnIntervalMax: 44,
-    laneChangeChance: 0.22,
-    clusterChance: 0.28,
+    maxNpcs: 22,
+    spawnIntervalMin: 22,
+    spawnIntervalMax: 34,
+    laneChangeChance: 0.24,
+    clusterChance: 0.34,
     label: 'Light',
   },
   normal: {
-    maxNpcs: 24,
+    maxNpcs: 32,
     spawnIntervalMin: 18,
-    spawnIntervalMax: 34,
-    laneChangeChance: 0.28,
-    clusterChance: 0.42,
+    spawnIntervalMax: 28,
+    laneChangeChance: 0.30,
+    clusterChance: 0.48,
     label: 'Medium',
   },
   rush_hour: {
-    maxNpcs: 36,
-    spawnIntervalMin: 12,
+    maxNpcs: 44,
+    spawnIntervalMin: 14,
     spawnIntervalMax: 24,
-    laneChangeChance: 0.40,
-    clusterChance: 0.62,
+    laneChangeChance: 0.42,
+    clusterChance: 0.66,
     label: 'Heavy',
   },
   midnight_jam: {
-    maxNpcs: 46,
-    spawnIntervalMin: 10,
-    spawnIntervalMax: 18,
-    laneChangeChance: 0.46,
-    clusterChance: 0.72,
+    maxNpcs: 52,
+    spawnIntervalMin: 12,
+    spawnIntervalMax: 20,
+    laneChangeChance: 0.48,
+    clusterChance: 0.76,
     label: 'Max Jam',
   },
   adaptive: {
-    maxNpcs: 34,
-    spawnIntervalMin: 13,
-    spawnIntervalMax: 28,
-    laneChangeChance: 0.36,
-    clusterChance: 0.56,
+    maxNpcs: 44,
+    spawnIntervalMin: 14,
+    spawnIntervalMax: 24,
+    laneChangeChance: 0.42,
+    clusterChance: 0.68,
     label: 'Adaptive',
   },
 };
@@ -108,7 +108,7 @@ export function oncomingLaneToX(lane: number): number {
 function isInsideAnyHumanFrontWindow(z: number, anchors: number[]): boolean {
   for (let i = 0; i < anchors.length; i++) {
     const az = anchors[i];
-    if (z >= az - 18 && z <= az + 225) {
+    if (z >= az - 14 && z <= az + 175) {
       return true;
     }
   }
@@ -263,8 +263,84 @@ export function countOccupiedLanesNearZ(
 }
 
 /**
+ * Returns the contiguous drivable corridor [corrMin, corrMax] containing `anchorLane` at `z`
+ * (splitting into separate `[0, 1]` and `[3, 4]` branches inside JCT forks, or narrower construction/tunnel corridors).
+ */
+export function getCorridorBoundsAtZ(
+  anchorLane: number,
+  z: number,
+  activeMinLane: number,
+  activeMaxLane: number,
+  mapId?: MapId,
+  hazardOpts?: RoadHazardOptions,
+  lookaheadMeters: number = 95
+): [number, number] {
+  let corrMin = anchorLane;
+  let corrMax = anchorLane;
+  if (!mapId) {
+    return [activeMinLane, activeMaxLane];
+  }
+  for (let l = anchorLane - 1; l >= activeMinLane; l--) {
+    if (isLaneBlockedByRoadHazard(l, z, lookaheadMeters, mapId, hazardOpts)) {
+      corrMin = l + 1;
+      break;
+    }
+    corrMin = l;
+  }
+  for (let l = anchorLane + 1; l <= activeMaxLane; l++) {
+    if (isLaneBlockedByRoadHazard(l, z, lookaheadMeters, mapId, hazardOpts)) {
+      corrMax = l - 1;
+      break;
+    }
+    corrMax = l;
+  }
+  return [Math.max(activeMinLane, corrMin), Math.min(activeMaxLane, corrMax)];
+}
+
+/**
+ * Splits `openLanes` into contiguous navigable corridors (e.g. `[[0, 1], [3, 4]]` inside JCT splits).
+ */
+export function getCorridorsFromOpenLanes(openLanes: number[]): number[][] {
+  if (openLanes.length === 0) return [];
+  const sorted = [...openLanes].sort((a, b) => a - b);
+  const corridors: number[][] = [[sorted[0]]];
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    if (sorted[i] === prev + 1) {
+      corridors[corridors.length - 1].push(sorted[i]);
+    } else {
+      corridors.push([sorted[i]]);
+    }
+  }
+  return corridors;
+}
+
+/**
+ * Prevents two heavy trucks/buses from driving side-by-side across adjacent lanes and forming rolling turtles.
+ */
+export function hasAdjacentHeavyConflict(
+  npcs: NpcVehicle[],
+  lane: number,
+  z: number,
+  windowZ: number = 34,
+  ignoreId?: number
+): boolean {
+  for (let i = 0; i < npcs.length; i++) {
+    const other = npcs[i];
+    if (other.id === ignoreId || other.isOncoming) continue;
+    if (!isHeavyVehicle(other.type)) continue;
+    if (Math.abs(other.lane - lane) <= 1 || Math.abs(other.targetLane - lane) <= 1) {
+      if (Math.abs(other.z - z) < windowZ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * STRICT ANTI-WALL GUARD: guarantees at least ONE open navigable weave lane across
- * a wide ±20m longitudinal corridor so traffic NEVER forms an unpassable straight wall!
+ * a wide longitudinal corridor so traffic NEVER forms an unpassable straight wall!
  */
 export function hasUnpassableWallRisk(
   npcs: NpcVehicle[],
@@ -277,38 +353,23 @@ export function hasUnpassableWallRisk(
   mapId?: MapId,
   hazardOpts?: RoadHazardOptions
 ): boolean {
-  let corrMin = activeMinLane;
-  let corrMax = activeMaxLane;
-  if (mapId) {
-    // Narrow to the contiguous drivable sub-corridor around `candidateLane` so split forks ([0,1] / [3,4])
-    // and tunnel/construction bottlenecks NEVER allow all open lanes in that branch to be filled side-by-side!
-    while (
-      corrMin < candidateLane &&
-      isLaneBlockedByRoadHazard(corrMin, z, 110, mapId, hazardOpts)
-    ) {
-      corrMin++;
-    }
-    for (let l = candidateLane - 1; l >= activeMinLane; l--) {
-      if (isLaneBlockedByRoadHazard(l, z, 110, mapId, hazardOpts)) {
-        corrMin = l + 1;
-        break;
-      }
-      corrMin = l;
-    }
-    for (let l = candidateLane + 1; l <= activeMaxLane; l++) {
-      if (isLaneBlockedByRoadHazard(l, z, 110, mapId, hazardOpts)) {
-        corrMax = l - 1;
-        break;
-      }
-      corrMax = l;
-    }
-  }
+  const [corrMin, corrMax] = getCorridorBoundsAtZ(
+    candidateLane,
+    z,
+    activeMinLane,
+    activeMaxLane,
+    mapId,
+    hazardOpts,
+    95
+  );
 
   const activeCount = Math.max(1, corrMax - corrMin + 1);
   if (activeCount <= 1) return false;
 
-  // Slightly wider corridor check inside narrow 2-3 lane splits/tunnels so weave gaps stay clean!
-  const effectiveWindowZ = activeCount <= 3 ? Math.max(windowZ, 22) : windowZ;
+  // Inside 2-lane split branches ([0, 1] or [3, 4]), require a generous >=29m longitudinal stagger
+  // so two slow cars NEVER box the player into either split side!
+  const effectiveWindowZ =
+    activeCount <= 2 ? Math.max(windowZ, 29) : activeCount === 3 ? Math.max(windowZ, 22) : windowZ;
 
   let mask = 1 << candidateLane;
   for (let i = 0; i < npcs.length; i++) {
@@ -338,26 +399,26 @@ function pickAdaptiveDriverKind(
 ): { driverKind: NpcDriverKind; speedOverride?: number } {
   const roll = rand();
   if (speedPreset === 'adaptive') {
-    if (!isHeavyVehicle(type) && isSportyNpc(type) && roll < 0.14) {
-      return { driverKind: 'street_racer', speedOverride: 186 + rand() * 38 };
+    if (!isHeavyVehicle(type) && isSportyNpc(type) && roll < 0.16) {
+      return { driverKind: 'street_racer', speedOverride: 184 + rand() * 36 };
     }
-    if (!isHeavyVehicle(type) && roll < 0.34) {
+    if (!isHeavyVehicle(type) && roll < 0.38) {
       return { driverKind: 'speeder', speedOverride: 136 + rand() * 34 };
     }
-    if (roll > 0.80) {
-      return { driverKind: 'slowpoke', speedOverride: 56 + rand() * 18 };
+    if (roll > 0.84) {
+      return { driverKind: 'slowpoke', speedOverride: 66 + rand() * 14 };
     }
     return { driverKind: 'normal' };
   }
   // Even outside adaptive, sprinkle rare speeders & slowpokes for organic highway realism
-  if (!isHeavyVehicle(type) && isSportyNpc(type) && roll < 0.04) {
+  if (!isHeavyVehicle(type) && isSportyNpc(type) && roll < 0.05) {
     return { driverKind: 'street_racer', speedOverride: 175 + rand() * 28 };
   }
-  if (!isHeavyVehicle(type) && roll < 0.12) {
-    return { driverKind: 'speeder', speedOverride: 128 + rand() * 24 };
+  if (!isHeavyVehicle(type) && roll < 0.15) {
+    return { driverKind: 'speeder', speedOverride: 128 + rand() * 26 };
   }
   if (roll > 0.90) {
-    return { driverKind: 'slowpoke', speedOverride: 58 + rand() * 14 };
+    return { driverKind: 'slowpoke', speedOverride: 64 + rand() * 14 };
   }
   return { driverKind: 'normal' };
 }
@@ -489,6 +550,201 @@ export function spawnOncomingNpcAt(
   return npc;
 }
 
+function advanceOpenWeaveLane(traffic: TrafficManagerState, openLanes: number[], rand: RandFn): number {
+  const prevOpen = traffic.openWeaveLane ?? openLanes[Math.floor(openLanes.length * 0.5)];
+  const stepMag = rand() < 0.65 ? 1 : 2;
+  const stepDir =
+    prevOpen <= openLanes[0]
+      ? 1
+      : prevOpen >= openLanes[openLanes.length - 1]
+        ? -1
+        : rand() < 0.5
+          ? -1
+          : 1;
+  const desiredOpen = prevOpen + stepDir * stepMag;
+  let reservedGapLane = openLanes[0];
+  let bestDist = Infinity;
+  for (let oi = 0; oi < openLanes.length; oi++) {
+    const d = Math.abs(openLanes[oi] - desiredOpen);
+    if (d < bestDist) {
+      bestDist = d;
+      reservedGapLane = openLanes[oi];
+    }
+  }
+  traffic.openWeaveLane = reservedGapLane;
+  return reservedGapLane;
+}
+
+function shuffleInPlace(arr: number[], rand: RandFn): void {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+}
+
+interface PocketSpawnParams {
+  traffic: TrafficManagerState;
+  spawnZ: number;
+  density: TrafficDensity;
+  preset: TrafficPreset;
+  speedPreset: TrafficSpeedPreset;
+  mapId: MapId;
+  hazardOpts: RoadHazardOptions;
+  rand: RandFn;
+  rawAnchors: number[];
+  avoidCenterNearLaunch?: number;
+  maxToSpawn: number;
+}
+
+function spawnWeavePocketAt(params: PocketSpawnParams): number {
+  const {
+    traffic,
+    spawnZ,
+    density,
+    preset,
+    speedPreset,
+    mapId,
+    hazardOpts,
+    rand,
+    rawAnchors,
+    avoidCenterNearLaunch,
+    maxToSpawn,
+  } = params;
+  if (maxToSpawn <= 0) return 0;
+
+  const [minLane, maxLane] = getSafeLaneRangeAtZ(spawnZ, 85, mapId, hazardOpts);
+  const openLanes: number[] = [];
+  for (let l = minLane; l <= maxLane; l++) {
+    if (!isLaneBlockedByRoadHazard(l, spawnZ, 85, mapId, hazardOpts)) {
+      openLanes.push(l);
+    }
+  }
+  if (openLanes.length === 0) return 0;
+
+  const reservedGapLane = advanceOpenWeaveLane(traffic, openLanes, rand);
+  const corridors = getCorridorsFromOpenLanes(openLanes);
+  let spawned = 0;
+
+  // SPLIT CORRIDORS (e.g. JCT Fork [[0, 1], [3, 4]]):
+  // Independently populate BOTH left & right split sides with >=29m longitudinal weave gaps so
+  // players NEVER get trapped behind 2 slow cars blocking either split branch!
+  if (corridors.length > 1) {
+    for (let ci = 0; ci < corridors.length; ci++) {
+      if (spawned >= maxToSpawn) break;
+      const corr = corridors[ci];
+      if (corr.length === 0) continue;
+      // Pick the lane farthest from any car within ±32m in this split branch
+      const shuffled = [...corr];
+      shuffleInPlace(shuffled, rand);
+      const candZ = spawnZ + (ci % 2 === 1 ? 8 + rand() * 8 : 0);
+      for (const lane of shuffled) {
+        if (
+          !isLaneBlockedByRoadHazard(lane, candZ, 85, mapId, hazardOpts) &&
+          !isInsideAnyHumanFrontWindow(candZ, rawAnchors) &&
+          !hasUnpassableWallRisk(traffic.npcs, lane, candZ, minLane, maxLane, undefined, 29, mapId, hazardOpts) &&
+          isLaneClearAtZ(traffic.npcs, lane, candZ, 30)
+        ) {
+          const pickedType = pickProceduralNpcType(lane, minLane, maxLane, rand);
+          const finalType =
+            isHeavyVehicle(pickedType) && hasAdjacentHeavyConflict(traffic.npcs, lane, candZ, 36)
+              ? 'sedan'
+              : pickedType;
+          spawnNpcAt(traffic, lane, candZ, finalType, rand, mapId, speedPreset, hazardOpts);
+          spawned++;
+          break;
+        }
+      }
+    }
+    return spawned;
+  }
+
+  // CONTIGUOUS CORRIDOR (3, 4, or 5 lanes)
+  const effectiveOpen =
+    typeof avoidCenterNearLaunch === 'number' && spawnZ < avoidCenterNearLaunch
+      ? openLanes.filter((l) => l !== 2)
+      : openLanes;
+  if (effectiveOpen.length === 0) return 0;
+
+  const fillCandidates =
+    effectiveOpen.length > 1 ? effectiveOpen.filter((l) => l !== reservedGapLane) : effectiveOpen;
+  shuffleInPlace(fillCandidates, rand);
+
+  const chicaneRoll = rand();
+  const isNarrow3Lane = openLanes.length <= 3;
+  const maxPocketCars = isNarrow3Lane
+    ? Math.min(2, fillCandidates.length, chicaneRoll < 0.52 ? 2 : 1)
+    : Math.max(
+        1,
+        Math.min(
+          fillCandidates.length,
+          density === 'light'
+            ? chicaneRoll < 0.30
+              ? 2
+              : 1
+            : density === 'normal'
+              ? chicaneRoll < 0.48
+                ? 2
+                : chicaneRoll < 0.68
+                  ? 3
+                  : 1
+              : density === 'midnight_jam' || preset === 'dense'
+                ? chicaneRoll < 0.50
+                  ? 4
+                  : chicaneRoll < 0.88
+                    ? 3
+                    : 2
+                : chicaneRoll < 0.48
+                  ? 3
+                  : chicaneRoll < 0.86
+                    ? 2
+                    : 1
+        )
+      );
+
+  const wallWindowZ = isNarrow3Lane ? 22 : density === 'light' ? 20 : density === 'normal' ? 18.5 : 17.5;
+  const sameLaneClearZ = isNarrow3Lane
+    ? 24
+    : density === 'light'
+      ? 23
+      : density === 'midnight_jam'
+        ? 17
+        : 19;
+
+  const pocketCap = Math.min(maxToSpawn, maxPocketCars);
+  for (let pi = 0; pi < pocketCap; pi++) {
+    const lane = fillCandidates[pi];
+    const staggerZ = pi === 0 ? 0 : (pi % 2 === 1 ? 1 : -1) * (4.0 + rand() * 7.5);
+    const carZ = spawnZ + staggerZ;
+    if (
+      !isLaneBlockedByRoadHazard(lane, carZ, 85, mapId, hazardOpts) &&
+      !isInsideAnyHumanFrontWindow(carZ, rawAnchors) &&
+      !hasUnpassableWallRisk(
+        traffic.npcs,
+        lane,
+        carZ,
+        minLane,
+        maxLane,
+        undefined,
+        wallWindowZ,
+        mapId,
+        hazardOpts
+      ) &&
+      isLaneClearAtZ(traffic.npcs, lane, carZ, sameLaneClearZ)
+    ) {
+      const pickedType = pickProceduralNpcType(lane, minLane, maxLane, rand);
+      const finalType =
+        isHeavyVehicle(pickedType) && hasAdjacentHeavyConflict(traffic.npcs, lane, carZ, 34)
+          ? 'sedan'
+          : pickedType;
+      spawnNpcAt(traffic, lane, carZ, finalType, rand, mapId, speedPreset, hazardOpts);
+      spawned++;
+    }
+  }
+  return spawned;
+}
+
 /**
  * Seeds initial traffic ahead of the player with rich variety across multiple distinct archetypes
  * while strictly guaranteeing zero unpassable walls and keeping center lane open at launch.
@@ -506,58 +762,38 @@ export function seedInitialTraffic(
   traffic.npcs = [];
   traffic.wavePhase = rand() * Math.PI * 2;
   const profile = DENSITY_PROFILES[density] ?? DENSITY_PROFILES.rush_hour;
+  const effectiveOpts: RoadHazardOptions = hazardOpts ?? {};
 
   // Showcase vivid variety right from the opening seconds (staggered, never a wall!)
-  spawnNpcAt(traffic, 0, playerZ + 52, 'flatbed_truck', rand, mapId, speedPreset, hazardOpts);
-  spawnNpcAt(traffic, 1, playerZ + 28, 'taxi', rand, mapId, speedPreset, hazardOpts);
-  spawnNpcAt(traffic, 3, playerZ + 44, 'ambulance', rand, mapId, speedPreset, hazardOpts);
-  spawnNpcAt(traffic, 4, playerZ + 76, 'bus', rand, mapId, speedPreset, hazardOpts);
-  spawnNpcAt(traffic, 1, playerZ + 96, 'muscle_classic', rand, mapId, speedPreset, hazardOpts);
-  spawnNpcAt(traffic, 3, playerZ + 118, 'kei_truck', rand, mapId, speedPreset, hazardOpts);
+  spawnNpcAt(traffic, 0, playerZ + 52, 'flatbed_truck', rand, mapId, speedPreset, effectiveOpts);
+  spawnNpcAt(traffic, 1, playerZ + 28, 'taxi', rand, mapId, speedPreset, effectiveOpts);
+  spawnNpcAt(traffic, 3, playerZ + 44, 'ambulance', rand, mapId, speedPreset, effectiveOpts);
+  spawnNpcAt(traffic, 4, playerZ + 76, 'bus', rand, mapId, speedPreset, effectiveOpts);
+  spawnNpcAt(traffic, 1, playerZ + 96, 'muscle_classic', rand, mapId, speedPreset, effectiveOpts);
+  spawnNpcAt(traffic, 3, playerZ + 118, 'kei_truck', rand, mapId, speedPreset, effectiveOpts);
 
-  let cursorZ = playerZ + 132;
-  while (cursorZ < playerZ + 430 && traffic.npcs.length < profile.maxNpcs) {
-    const [minLane, maxLane] = getSafeLaneRangeAtZ(cursorZ, 130, mapId, hazardOpts);
-    const openLanes: number[] = [];
-    for (let l = minLane; l <= maxLane; l++) {
-      if (!isLaneBlockedByRoadHazard(l, cursorZ, 155, mapId, hazardOpts)) {
-        openLanes.push(l);
-      }
-    }
-    if (openLanes.length === 0) {
-      cursorZ += 16;
-      continue;
-    }
-
-    const lane = openLanes[Math.floor(rand() * openLanes.length)];
-    if (lane === 2 && cursorZ < playerZ + 145) {
-      cursorZ += 12;
-      continue;
-    }
-
-    if (
-      !hasUnpassableWallRisk(traffic.npcs, lane, cursorZ, minLane, maxLane) &&
-      isLaneClearAtZ(traffic.npcs, lane, cursorZ, 20)
-    ) {
-      spawnNpcAt(traffic, lane, cursorZ, undefined, rand, mapId, speedPreset, hazardOpts);
-
-      if (rand() < profile.clusterChance && traffic.npcs.length < profile.maxNpcs && openLanes.length > 1) {
-        const partnerLane = openLanes[Math.floor(rand() * openLanes.length)];
-        const partnerZ = cursorZ + 11 + rand() * 11;
-        if (
-          partnerLane !== lane &&
-          !isLaneBlockedByRoadHazard(partnerLane, partnerZ, 155, mapId, hazardOpts) &&
-          !hasUnpassableWallRisk(traffic.npcs, partnerLane, partnerZ, minLane, maxLane) &&
-          isLaneClearAtZ(traffic.npcs, partnerLane, partnerZ, 18)
-        ) {
-          spawnNpcAt(traffic, partnerLane, partnerZ, undefined, rand, mapId, speedPreset, hazardOpts);
-        }
-      }
-    }
-
-    const isPocketGap = rand() < 0.20;
-    const step = isPocketGap
-      ? 36 + rand() * 26
+  let cursorZ = playerZ + 136;
+  let mainCount = traffic.npcs.length;
+  let pocketsPlaced = 0;
+  while (cursorZ < playerZ + 560 && mainCount < profile.maxNpcs) {
+    const added = spawnWeavePocketAt({
+      traffic,
+      spawnZ: cursorZ,
+      density,
+      preset: 'realistic',
+      speedPreset,
+      mapId,
+      hazardOpts: effectiveOpts,
+      rand,
+      rawAnchors: [],
+      avoidCenterNearLaunch: playerZ + 145,
+      maxToSpawn: profile.maxNpcs - mainCount,
+    });
+    mainCount += added;
+    pocketsPlaced++;
+    const isBreatherGap = pocketsPlaced % 4 === 0;
+    const step = isBreatherGap
+      ? 28 + rand() * 14
       : profile.spawnIntervalMin + rand() * (profile.spawnIntervalMax - profile.spawnIntervalMin);
     cursorZ += step;
   }
@@ -565,11 +801,11 @@ export function seedInitialTraffic(
   // Immediately populate staggered oncoming highway traffic right from launch when Oncoming is ON!
   if (oncomingTraffic) {
     const targetInitialOncoming =
-      density === 'light' ? 9 : density === 'midnight_jam' ? 18 : density === 'rush_hour' ? 15 : 12;
+      density === 'light' ? 10 : density === 'midnight_jam' ? 18 : density === 'rush_hour' ? 15 : 13;
     let oncZ = playerZ + 92;
     let oncCount = 0;
     let lastLane: -1 | -2 = -1;
-    while (oncZ < playerZ + 520 && oncCount < targetInitialOncoming) {
+    while (oncZ < playerZ + 560 && oncCount < targetInitialOncoming) {
       const lane: -1 | -2 = rand() < 0.72 ? (lastLane === -1 ? -2 : -1) : lastLane;
       const otherLane: -1 | -2 = lane === -1 ? -2 : -1;
       if (
@@ -580,7 +816,7 @@ export function seedInitialTraffic(
         lastLane = lane;
         oncCount++;
       }
-      oncZ += 22 + rand() * 20;
+      oncZ += 22 + rand() * 18;
     }
   }
 
@@ -629,17 +865,19 @@ export function stepTrafficAI(
   const speedPreset: TrafficSpeedPreset = options?.trafficSpeed ?? 'standard';
   const speedMult = TRAFFIC_SPEED_MULT[speedPreset] ?? 1.0;
 
-  const presetMaxMult = preset === 'dense' ? 1.22 : preset === 'aggressive' ? 1.08 : 1.0;
+  const presetMaxMult = preset === 'dense' ? 1.18 : preset === 'aggressive' ? 1.08 : 1.0;
   const presetLaneChangeMult = preset === 'aggressive' ? 1.65 : preset === 'dense' ? 0.85 : 1.0;
   const scale = computeTrafficScaling(playerZ, playerSpeedKmh);
   const yieldedNpcs: NpcVehicle[] = [];
 
-  // Organic density waves (higher floor in Adaptive mode so expressway never feels empty)
-  traffic.wavePhase += clampedDt * (density === 'adaptive' ? 0.34 : 0.22);
+  // Smooth traffic waves — keep a steady minimum floor (0.90+) so Adaptive never goes dead empty!
+  traffic.wavePhase += clampedDt * (density === 'adaptive' ? 0.30 : 0.22);
+  const adaptiveSpeedBoost =
+    density === 'adaptive' ? Math.max(0, Math.min(0.18, (playerSpeedKmh - 170) / 700)) : 0;
   const waveMod =
     density === 'adaptive'
-      ? 0.80 + 0.36 * (0.5 + 0.5 * Math.sin(traffic.wavePhase)) + 0.24 * (0.5 + 0.5 * Math.sin(traffic.wavePhase * 0.41 + 1.3))
-      : 0.90 + 0.24 * Math.sin(traffic.wavePhase);
+      ? 0.90 + adaptiveSpeedBoost + 0.14 * (0.5 + 0.5 * Math.sin(traffic.wavePhase))
+      : 0.92 + 0.16 * Math.sin(traffic.wavePhase);
 
   const rawAnchors =
     options?.anchorZs && options.anchorZs.length > 0
@@ -649,16 +887,16 @@ export function stepTrafficAI(
   const minAnchorZ = Math.min(...rawAnchors);
   const maxAnchorZ = Math.max(...rawAnchors);
 
-  // Give every separate human cluster full traffic capacity instead of starving multiplayer packs!
+  // Give every human cluster full main-direction traffic capacity, independent of oncoming count!
   const clusterCapBoost = Math.min(4, clusters.length);
-  const dynamicMaxNpcs = Math.min(
-    115,
+  const dynamicMaxMainNpcs = Math.min(
+    130,
     Math.round(profile.maxNpcs * presetMaxMult * scale * waveMod * clusterCapBoost)
   );
 
   const oncomingEnabled = Boolean(options?.oncomingTraffic);
 
-  // 1. Keep NPCs alive around EVERY individual human anchor (never despawn cars in front of a trailing player!)
+  // 1. Keep NPCs alive around EVERY human anchor (extending out to +680m ahead, -135m behind)
   for (let i = traffic.npcs.length - 1; i >= 0; i--) {
     const npc = traffic.npcs[i];
     if (npc.isOncoming && !oncomingEnabled) {
@@ -668,7 +906,7 @@ export function stepTrafficAI(
     let nearAnyHuman = false;
     for (let h = 0; h < rawAnchors.length; h++) {
       const az = rawAnchors[h];
-      if (npc.z >= az - 135 && npc.z <= az + 580) {
+      if (npc.z >= az - 135 && npc.z <= az + 680) {
         nearAnyHuman = true;
         break;
       }
@@ -678,210 +916,122 @@ export function stepTrafficAI(
     }
   }
 
-  // 2. Multi-Cluster Calculated-Chaos Wave Spawner (NEVER spawns inside ANY human's close front view window!)
-  const perClusterTarget = Math.max(12, Math.round(dynamicMaxNpcs / Math.max(1, clusters.length)));
+  let mainNpcCount = 0;
+  for (let i = 0; i < traffic.npcs.length; i++) {
+    if (!traffic.npcs[i].isOncoming && !traffic.npcs[i].isRoadblock) {
+      mainNpcCount++;
+    }
+  }
+
+  // 2. Gap-Filling Multi-Cluster Horizon Spawner ([anchorZ + 185 .. anchorZ + 620])
+  // Scans for under-populated slices so fast driving NEVER hits giant empty dead zones,
+  // while leaving crisp weave gaps and balancing BOTH split sides in JCT forks!
+  const perClusterTarget = Math.max(16, Math.round(dynamicMaxMainNpcs / Math.max(1, clusters.length)));
+  const sliceStepBase =
+    (profile.spawnIntervalMin + profile.spawnIntervalMax) *
+    0.5 /
+    Math.max(0.85, Math.min(1.22, waveMod * presetMaxMult));
+
   for (let c = 0; c < clusters.length; c++) {
     const anchorZ = clusters[c];
-    const hMin = anchorZ + 235;
-    const hMax = anchorZ + 520;
+    const hMin = anchorZ + 185;
+    const hMax = anchorZ + 620;
 
-    // Count how many main-direction NPCs are already ahead of this cluster
     let aheadCount = 0;
     for (let i = 0; i < traffic.npcs.length; i++) {
       const npc = traffic.npcs[i];
-      if (npc.isOncoming) continue;
+      if (npc.isOncoming || npc.isRoadblock) continue;
       if (npc.z >= anchorZ - 15 && npc.z <= hMax) {
         aheadCount++;
       }
     }
 
-    if (aheadCount >= perClusterTarget || traffic.npcs.length >= dynamicMaxNpcs) {
+    if (aheadCount >= perClusterTarget || mainNpcCount >= dynamicMaxMainNpcs) {
       continue;
     }
 
-    let spawnZ =
-      c === clusters.length - 1
-        ? traffic.nextSpawnCursorZ >= hMax - 20
-          ? hMin + rand() * 35
-          : Math.max(hMin, traffic.nextSpawnCursorZ)
-        : hMin + rand() * 35;
-
-    let attempts = 0;
+    let scanZ = hMin + rand() * 14;
+    let pocketsScanned = 0;
+    let maxSlices = 22;
     while (
       aheadCount < perClusterTarget &&
-      traffic.npcs.length < dynamicMaxNpcs &&
-      spawnZ < hMax &&
-      attempts < 14
+      mainNpcCount < dynamicMaxMainNpcs &&
+      scanZ < hMax &&
+      maxSlices > 0
     ) {
-      attempts++;
-      const [minLane, maxLane] = getSafeLaneRangeAtZ(spawnZ, 145, mapId, hazardOpts);
-      const openLanes: number[] = [];
-      for (let l = minLane; l <= maxLane; l++) {
-        if (!isLaneBlockedByRoadHazard(l, spawnZ, 165, mapId, hazardOpts)) {
-          openLanes.push(l);
-        }
-      }
-      if (openLanes.length === 0) {
-        spawnZ += 16;
-        continue;
-      }
+      maxSlices--;
+      pocketsScanned++;
 
-      // Shift the reserved weave gap lane diagonally (±1..2 lanes) per pocket so the open path
-      // never stays an obvious straight runway, yet ALWAYS remains 100% passable!
-      const prevOpen = traffic.openWeaveLane ?? openLanes[Math.floor(openLanes.length * 0.5)];
-      const stepMag = rand() < 0.65 ? 1 : 2;
-      const stepDir =
-        prevOpen <= openLanes[0]
-          ? 1
-          : prevOpen >= openLanes[openLanes.length - 1]
-            ? -1
-            : rand() < 0.5
-              ? -1
-              : 1;
-      const desiredOpen = prevOpen + stepDir * stepMag;
-      let reservedGapLane = openLanes[0];
-      let bestDist = Infinity;
-      for (let oi = 0; oi < openLanes.length; oi++) {
-        const d = Math.abs(openLanes[oi] - desiredOpen);
-        if (d < bestDist) {
-          bestDist = d;
-          reservedGapLane = openLanes[oi];
-        }
-      }
-      traffic.openWeaveLane = reservedGapLane;
-
-      // Candidate lanes for this chicane pocket exclude the reserved weave lane when >= 2 lanes exist
-      const fillCandidates =
-        openLanes.length > 1 ? openLanes.filter((l) => l !== reservedGapLane) : openLanes;
-      // Fisher-Yates shuffle fillCandidates for organic lane mixes
-      for (let fi = fillCandidates.length - 1; fi > 0; fi--) {
-        const fj = Math.floor(rand() * (fi + 1));
-        const tmp = fillCandidates[fi];
-        fillCandidates[fi] = fillCandidates[fj];
-        fillCandidates[fj] = tmp;
-      }
-
-      // Density-scaled pocket tightness:
-      // - light: 1-2 cars (forgiving open highway)
-      // - normal: 2 cars with occasional 3-car chicane
-      // - adaptive / rush_hour: 2-3 tight staggered cars forming dynamic S-weaves
-      // - midnight_jam / dense preset: up to 3-4 staggered cars leaving 1 shifting needle gap!
-      const chicaneRoll = rand();
-      const maxPocketCars = Math.max(
-        1,
-        Math.min(
-          fillCandidates.length,
-          density === 'light'
-            ? chicaneRoll < 0.25
-              ? 2
-              : 1
-            : density === 'normal'
-              ? chicaneRoll < 0.45
-                ? 2
-                : chicaneRoll < 0.62
-                  ? 3
-                  : 1
-              : density === 'midnight_jam' || preset === 'dense'
-                ? chicaneRoll < 0.55
-                  ? 4
-                  : chicaneRoll < 0.88
-                    ? 3
-                    : 2
-                : chicaneRoll < 0.42
-                  ? 3
-                  : chicaneRoll < 0.80
-                    ? 2
-                    : 1
-        )
-      );
-
-      // Tighten longitudinal anti-wall guard slightly on denser presets (still >=16.5m so 15m wall-check always passes!)
-      const isNarrowOrSplit = openLanes.length < 5 || openLanes.length <= 3;
-      const pocketCap = isNarrowOrSplit ? 1 : maxPocketCars;
-      const wallWindowZ = density === 'light' ? 20 : density === 'normal' ? 18 : 16.5;
-      const sameLaneClearZ = isNarrowOrSplit
-        ? 26
-        : density === 'light'
-          ? 24
-          : density === 'midnight_jam'
-            ? 17
-            : 19;
-
-      for (let pi = 0; pi < pocketCap; pi++) {
-        if (aheadCount >= perClusterTarget || traffic.npcs.length >= dynamicMaxNpcs) break;
-        const lane = fillCandidates[pi];
-        // Organic longitudinal stagger inside the pocket so adjacent cars form tight diagonal slots rather than flat walls
-        const staggerZ = pi === 0 ? 0 : (pi % 2 === 1 ? 1 : -1) * (3.5 + rand() * 7.5);
-        const carZ = spawnZ + staggerZ;
-        if (
-          !isLaneBlockedByRoadHazard(lane, carZ, 165, mapId, hazardOpts) &&
-          !isInsideAnyHumanFrontWindow(carZ, rawAnchors) &&
-          !hasUnpassableWallRisk(
-            traffic.npcs,
-            lane,
-            carZ,
-            minLane,
-            maxLane,
-            undefined,
-            wallWindowZ,
-            mapId,
-            hazardOpts
-          ) &&
-          isLaneClearAtZ(traffic.npcs, lane, carZ, sameLaneClearZ)
-        ) {
-          spawnNpcAt(traffic, lane, carZ, undefined, rand, mapId, speedPreset, hazardOpts);
-          aheadCount++;
+      // Check whether this highway slice is already populated
+      let nearbyAtSlice = 0;
+      for (let i = 0; i < traffic.npcs.length; i++) {
+        const npc = traffic.npcs[i];
+        if (npc.isOncoming || npc.isRoadblock) continue;
+        if (Math.abs(npc.z - scanZ) < 13.5) {
+          nearbyAtSlice++;
         }
       }
 
-      const spacingRoll = rand();
-      const baseGap =
-        spacingRoll < 0.18
-          ? 34 + rand() * 28
-          : spacingRoll < 0.56
-            ? 15 + rand() * 11
-            : (profile.spawnIntervalMin + rand() * (profile.spawnIntervalMax - profile.spawnIntervalMin)) /
-              Math.max(0.78, scale * waveMod * presetMaxMult);
-      spawnZ += Math.max(13, baseGap);
+      if (nearbyAtSlice === 0) {
+        const remaining = Math.min(perClusterTarget - aheadCount, dynamicMaxMainNpcs - mainNpcCount);
+        const added = spawnWeavePocketAt({
+          traffic,
+          spawnZ: scanZ,
+          density,
+          preset,
+          speedPreset,
+          mapId,
+          hazardOpts,
+          rand,
+          rawAnchors,
+          maxToSpawn: remaining,
+        });
+        aheadCount += added;
+        mainNpcCount += added;
+      }
+
+      const isBreatherGap = pocketsScanned % 4 === 0;
+      const step = isBreatherGap
+        ? Math.max(26, sliceStepBase * 1.42)
+        : Math.max(13.5, sliceStepBase * (0.85 + rand() * 0.35));
+      scanZ += step;
     }
 
     if (c === clusters.length - 1) {
-      traffic.nextSpawnCursorZ = Math.max(hMin, spawnZ);
+      traffic.nextSpawnCursorZ = Math.max(hMin, scanZ);
     }
   }
 
-  // 2B. Dense 2-Lane Oncoming Highway Spawner (dedicated budget never starved by normal lanes!)
+  // 2B. Dedicated 2-Lane Oncoming Highway Spawner (never steals main-lane traffic budget!)
   if (oncomingEnabled) {
     const oncomingPerCluster =
       density === 'light'
-        ? 9
+        ? 10
         : density === 'midnight_jam'
           ? 22
           : density === 'rush_hour'
             ? 18
             : density === 'adaptive'
-              ? 15
+              ? 16
               : 14;
     const sameLaneClear = density === 'light' ? 30 : density === 'midnight_jam' ? 21 : 24;
-    const otherLaneClear = 16; // Guaranteed passable S-weave stagger (never blocks both oncoming lanes!)
-    const maxTotalWithOncoming = 108;
+    const otherLaneClear = 16;
 
     for (let c = 0; c < clusters.length; c++) {
       const anchorZ = clusters[c];
       let oncomingAhead = 0;
       for (let i = 0; i < traffic.npcs.length; i++) {
         const npc = traffic.npcs[i];
-        if (npc.isOncoming && npc.z >= anchorZ - 15 && npc.z <= anchorZ + 590) {
+        if (npc.isOncoming && npc.z >= anchorZ - 15 && npc.z <= anchorZ + 620) {
           oncomingAhead++;
         }
       }
 
       const maxTries = oncomingAhead < 6 ? 18 : 12;
       let tries = 0;
-      while (oncomingAhead < oncomingPerCluster && traffic.npcs.length < maxTotalWithOncoming && tries < maxTries) {
+      while (oncomingAhead < oncomingPerCluster && tries < maxTries) {
         tries++;
-        // Spread densely across the far horizon (255m-585m ahead) so cars stream continuously without front-window pop-in!
-        const candZ = anchorZ + 255 + rand() * 330;
+        const candZ = anchorZ + 225 + rand() * 385;
         const candLane: -1 | -2 = rand() < 0.5 ? -1 : -2;
         const otherLane: -1 | -2 = candLane === -1 ? -2 : -1;
         const clearSame = isLaneClearAtZ(traffic.npcs, candLane, candZ, sameLaneClear, undefined, true);
@@ -1287,10 +1437,86 @@ export function stepTrafficAI(
       if (isStreetRacer && Math.abs(npc.z - playerZ) < 65 && playerSpeedKmh > 175) {
         desiredSpd = Math.min(238, Math.max(desiredSpd, playerSpeedKmh * 0.96));
       }
+
+      // DYNAMIC ANTI-WALL / ROLLING WEAVE-GAP PACING:
+      // 1) Inside 2-lane split branches ([0, 1] or [3, 4]), NEVER allow two cars to crawl abreast!
+      //    Stagger them automatically >=30m apart so BOTH split sides always have a clean S-weave gap.
+      // 2) On 3-5 lane roads, prevent all lanes in a corridor from locking abreast at ±19m.
+      const [corrMin, corrMax] = getCorridorBoundsAtZ(
+        npc.targetLane,
+        npc.z,
+        safeMinLane,
+        safeMaxLane,
+        mapId,
+        hazardOpts,
+        85
+      );
+      const corrWidth = Math.max(1, corrMax - corrMin + 1);
+      if (corrWidth === 2) {
+        // Keep traffic moving crisply inside narrow 2-lane splits rather than crawling at 55 km/h
+        desiredSpd = Math.max(desiredSpd, 76);
+        const otherSplitLane = npc.lane === corrMin ? corrMax : corrMin;
+        let closestOther: NpcVehicle | null = null;
+        let closestAbsDz = Infinity;
+        for (let j = 0; j < traffic.npcs.length; j++) {
+          if (i === j) continue;
+          const other = traffic.npcs[j];
+          if (other.isOncoming || other.tunnelJackknife) continue;
+          if (other.lane !== otherSplitLane && other.targetLane !== otherSplitLane) continue;
+          const absDz = Math.abs(npc.z - other.z);
+          if (absDz < 30 && absDz < closestAbsDz) {
+            closestAbsDz = absDz;
+            closestOther = other;
+          }
+        }
+        if (closestOther) {
+          const isTrailing =
+            npc.z < closestOther.z - 0.1 || (Math.abs(npc.z - closestOther.z) <= 0.1 && npc.id > closestOther.id);
+          if (isTrailing) {
+            desiredSpd = Math.min(desiredSpd, Math.max(50, closestOther.speedKmh - 20));
+            if (closestAbsDz < 23 && npc.speedKmh > desiredSpd + 3) {
+              npc.isBraking = true;
+            }
+          } else if (aheadDist > 34) {
+            desiredSpd = Math.min(165, Math.max(desiredSpd, closestOther.speedKmh + 16, 94));
+          }
+        }
+      } else if (corrWidth >= 3) {
+        let laneMask = 1 << npc.lane;
+        let fastestNeighborSpd = 0;
+        let trailingInCluster = true;
+        for (let j = 0; j < traffic.npcs.length; j++) {
+          if (i === j) continue;
+          const other = traffic.npcs[j];
+          if (other.isOncoming || other.tunnelJackknife) continue;
+          if (Math.abs(npc.z - other.z) < 19.5) {
+            if (other.lane >= corrMin && other.lane <= corrMax) {
+              laneMask |= 1 << other.lane;
+              if (other.lane !== npc.lane && npc.z > other.z + 2) {
+                trailingInCluster = false;
+              }
+              if (other.speedKmh > fastestNeighborSpd) {
+                fastestNeighborSpd = other.speedKmh;
+              }
+            }
+          }
+        }
+        let occCount = 0;
+        for (let l = corrMin; l <= corrMax; l++) {
+          if (laneMask & (1 << l)) occCount++;
+        }
+        if (occCount >= corrWidth && trailingInCluster && fastestNeighborSpd > 0) {
+          desiredSpd = Math.min(desiredSpd, Math.max(52, fastestNeighborSpd - 16));
+          if (npc.speedKmh > desiredSpd + 5) {
+            npc.isBraking = true;
+          }
+        }
+      }
+
       if (npc.speedKmh < desiredSpd) {
-        npc.speedKmh = Math.min(desiredSpd, npc.speedKmh + (isStreetRacer ? 28 : 14) * clampedDt);
+        npc.speedKmh = Math.min(desiredSpd, npc.speedKmh + (isStreetRacer ? 28 : 16) * clampedDt);
       } else if (npc.speedKmh > desiredSpd) {
-        npc.speedKmh = Math.max(desiredSpd, npc.speedKmh - 11 * clampedDt);
+        npc.speedKmh = Math.max(desiredSpd, npc.speedKmh - (npc.isBraking ? 28 : 13) * clampedDt);
       }
 
       // Occasional natural highway lane shifts with blinkers so traffic feels alive & organic!
@@ -1300,15 +1526,15 @@ export function stepTrafficAI(
         npc.signalDir === 0 &&
         npc.laneChangeCooldown <= 0 &&
         npc.z > minAnchorZ + 38 &&
-        npc.z < maxAnchorZ + 185 &&
-        rand() < profile.laneChangeChance * presetLaneChangeMult * 0.22 * clampedDt * 8
+        npc.z < maxAnchorZ + 220 &&
+        rand() < profile.laneChangeChance * presetLaneChangeMult * 0.24 * clampedDt * 8
       ) {
         const dir: -1 | 1 = rand() < 0.5 ? -1 : 1;
         const cand = npc.lane + dir;
         if (
           cand >= safeMinLane &&
           cand <= safeMaxLane &&
-          !isLaneBlockedByRoadHazard(cand, npc.z, 135, mapId, hazardOpts) &&
+          !isLaneBlockedByRoadHazard(cand, npc.z, 120, mapId, hazardOpts) &&
           !hasUnpassableWallRisk(traffic.npcs, cand, npc.z, safeMinLane, safeMaxLane, npc.id, 18, mapId, hazardOpts) &&
           isLaneClearAtZ(traffic.npcs, cand, npc.z, 22, npc.id)
         ) {
