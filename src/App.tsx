@@ -812,10 +812,14 @@ export default function App() {
 
   const buildLeaderboard = useCallback((): LeaderboardEntry[] => {
     const selfId = selfIdRef.current || 'local_self';
+    const mode = settingsRef.current.gameMode;
+    const isCrMode = mode === 'cops_robbers' || mode === 'cops_robbers_pvp';
     const entries: LeaderboardEntry[] = [];
 
     for (const r of remoteRacersRef.current) {
       if (r.id === selfId || r.inLobby) continue;
+      // Exclude patrol NPC cop units from the racer scoreboard in AI Cops & Robbers
+      if (mode === 'cops_robbers' && r.isCopUnit) continue;
       entries.push({
         id: r.id,
         slotLabel: `[P${r.slot}]`,
@@ -828,7 +832,12 @@ export default function App() {
         isBot: r.isBot,
         isHost: Boolean(r.isHost),
         passiveMode: Boolean(r.passiveMode),
+        bustedOut: Boolean(r.bustedOut),
         distanceDeltaMeters: Math.round(r.z - playerStateRef.current.z),
+        crownHoldSec: r.crownHoldSec ?? 0,
+        busts: r.busts ?? 0,
+        evasions: r.evasions ?? 0,
+        zMeters: r.z,
       });
     }
 
@@ -844,9 +853,38 @@ export default function App() {
       isBot: false,
       isHost: isHostRef.current,
       passiveMode: playerStateRef.current.passiveMode,
+      bustedOut: isSpectatingRef.current || copsRobbersRef.current.robberHp <= 0,
+      crownHoldSec: crownHoldSecRef.current,
+      busts: copsRobbersRef.current.busts,
+      evasions: copsRobbersRef.current.evasions,
+      zMeters: playerStateRef.current.z,
     });
 
-    entries.sort((a, b) => b.score - a.score);
+    entries.sort((a, b) => {
+      if (mode === 'crown_tag') {
+        const holdDiff = (b.crownHoldSec ?? 0) - (a.crownHoldSec ?? 0);
+        if (Math.abs(holdDiff) > 0.05) return holdDiff;
+        return b.score - a.score;
+      }
+      if (isCrMode) {
+        const aOut = a.bustedOut ? 1 : 0;
+        const bOut = b.bustedOut ? 1 : 0;
+        if (aOut !== bOut) return aOut - bOut;
+        if (a.role === 'cop' && b.role === 'cop') {
+          if ((b.busts ?? 0) !== (a.busts ?? 0)) return (b.busts ?? 0) - (a.busts ?? 0);
+        }
+        const statA = a.role === 'cop' ? (a.busts ?? 0) * 1500 : (a.evasions ?? 0) * 1500;
+        const statB = b.role === 'cop' ? (b.busts ?? 0) * 1500 : (b.evasions ?? 0) * 1500;
+        if (statB !== statA) return statB - statA;
+        return b.score - a.score;
+      }
+      if (mode === 'sprint') {
+        const distDiff = (b.zMeters ?? 0) - (a.zMeters ?? 0);
+        if (Math.abs(distDiff) > 1) return distDiff;
+        return b.score - a.score;
+      }
+      return b.score - a.score;
+    });
     return entries;
   }, []);
 
@@ -1219,10 +1257,30 @@ export default function App() {
 
   const finishRun = useCallback(
     (opts?: { outcome?: RunSummary['outcome']; bustedByName?: string }) => {
-      const lb = buildLeaderboard();
-      const selfIdx = lb.findIndex((e) => e.isSelf);
       const p = playerStateRef.current;
       const s = scoringStateRef.current;
+      const outcome = opts?.outcome ?? 'complete';
+      const mode = settingsRef.current.gameMode;
+
+      // Award a Lead Distance Finish Bonus when ahead of rivals in Sprint / Competitive
+      let leadBonusPts = 0;
+      if (outcome === 'complete' && (mode === 'sprint' || mode === 'competitive')) {
+        const rivals = remoteRacersRef.current.filter(
+          (r) => r.id !== selfIdRef.current && !r.inLobby && !r.isCopUnit
+        );
+        if (rivals.length > 0) {
+          const bestRivalZ = Math.max(...rivals.map((r) => r.z));
+          const leadMeters = p.z - bestRivalZ;
+          if (leadMeters > 20) {
+            leadBonusPts = Math.min(18000, Math.round(2500 + leadMeters * 4));
+            s.score += leadBonusPts;
+            s.bestScore = Math.max(s.bestScore, s.score);
+          }
+        }
+      }
+
+      const lb = buildLeaderboard();
+      const selfIdx = lb.findIndex((e) => e.isSelf);
       saveBestScore(s.bestScore);
       setRunSummary({
         score: s.score,
@@ -1236,12 +1294,13 @@ export default function App() {
         elapsedSeconds: runSecondsRef.current,
         rank: selfIdx >= 0 ? selfIdx + 1 : 1,
         totalRacers: Math.max(1, lb.length),
-        gameMode: settingsRef.current.gameMode,
+        gameMode: mode,
         bustsCount: copsRobbersRef.current.busts,
         evasionsCount: copsRobbersRef.current.evasions,
         crownHoldSec: Math.round(crownHoldSecRef.current),
         crownSteals: crownStealsRef.current,
-        outcome: opts?.outcome ?? 'complete',
+        leadBonusPts,
+        outcome,
         bustedByName: opts?.bustedByName,
       });
       phaseRef.current = 'gameover';
@@ -1913,6 +1972,9 @@ export default function App() {
             setPlayerRole(me.role);
             playerStateRef.current.sirenOn = me.role === 'cop';
           }
+          if (typeof me.crownHoldSec === 'number') {
+            crownHoldSecRef.current = me.crownHoldSec;
+          }
           if (typeof me.hp === 'number') {
             copsRobbersRef.current.robberHp = me.hp;
             if (me.role !== 'cop') {
@@ -2525,6 +2587,31 @@ export default function App() {
           // Crown Tag mode: track player's crown hold time + offline score accumulation
           if (activeSettings.gameMode === 'crown_tag' && crownTagRef.current.holderId === selfIdRef.current) {
             crownHoldSecRef.current += dt;
+          }
+
+          // Live 1st-Place Lead Bonus: earn bonus score per second for gapping rivals down the highway
+          if (
+            !isSpectatingRef.current &&
+            !player.passiveMode &&
+            launchCountdownSecRef.current <= 0 &&
+            player.speedKmh >= 140 &&
+            activeSettings.gameMode !== 'cruise' &&
+            activeSettings.gameMode !== 'crown_tag' &&
+            activeSettings.gameMode !== 'cops_robbers' &&
+            activeSettings.gameMode !== 'cops_robbers_pvp'
+          ) {
+            const trackRivals = remoteRacersRef.current.filter(
+              (r) => r.id !== selfIdRef.current && !r.inLobby && !r.isCopUnit
+            );
+            if (trackRivals.length > 0) {
+              const bestRivalZ = Math.max(...trackRivals.map((r) => r.z));
+              const leadMeters = player.z - bestRivalZ;
+              if (leadMeters > 20) {
+                const leadPtsPerSec = 45 + Math.min(280, leadMeters * 0.14);
+                scoring.score += leadPtsPerSec * dt;
+                scoring.bestScore = Math.max(scoring.bestScore, scoring.score);
+              }
+            }
           }
 
           // Hearts Modifier (strictly Normal Runs only — deduct 1 heart on solid car or pillar crash!)

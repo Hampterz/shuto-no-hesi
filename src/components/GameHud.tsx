@@ -318,11 +318,13 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                                 : entry.tagColor,
                         }}
                       >
-                        {entry.role === 'cop'
-                          ? '[COP]'
-                          : entry.role === 'robber'
-                            ? '[OUT]'
-                            : entry.slotLabel}
+                        {entry.bustedOut
+                          ? '[OUT]'
+                          : entry.role === 'cop'
+                            ? '[COP]'
+                            : entry.role === 'robber'
+                              ? '[ROB]'
+                              : entry.slotLabel}
                       </span>
                       <span className="truncate font-pixel text-[6.5px]">
                         {entry.name}
@@ -342,14 +344,30 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                       )}
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {entry.combo > 1.0 && (
-                        <span className="font-pixel text-[6px] text-amber-300">
-                          x{entry.combo.toFixed(1)}
+                      {hud.settings.gameMode === 'crown_tag' ? (
+                        <span className="font-pixel text-[7px] text-[#fde047] tabular-nums">
+                          {Math.round(entry.crownHoldSec ?? 0)}S
                         </span>
+                      ) : isCopsRobbers ? (
+                        <span className="font-pixel text-[6.5px] text-cyan-200 tabular-nums">
+                          {entry.bustedOut
+                            ? 'BUSTED'
+                            : entry.role === 'cop'
+                              ? `BUST x${entry.busts ?? 0}`
+                              : `EVD x${entry.evasions ?? 0}`}
+                        </span>
+                      ) : (
+                        <>
+                          {entry.combo > 1.0 && (
+                            <span className="font-pixel text-[6px] text-amber-300">
+                              x{entry.combo.toFixed(1)}
+                            </span>
+                          )}
+                          <span className="font-pixel text-[7px] tabular-nums">
+                            {entry.score.toLocaleString()}
+                          </span>
+                        </>
                       )}
-                      <span className="font-pixel text-[7px] tabular-nums">
-                        {entry.score.toLocaleString()}
-                      </span>
                     </div>
                   </div>
                 ))}

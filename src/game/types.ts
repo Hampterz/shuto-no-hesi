@@ -968,6 +968,8 @@ export interface RemoteRacerState {
   score: number;
   combo: number;
   busts: number;
+  evasions?: number;
+  crownHoldSec?: number;
   hp?: number;
   bustedOut?: boolean;
   empActive?: boolean;
@@ -1060,6 +1062,10 @@ export interface LeaderboardEntry {
   bustedOut?: boolean;
   inLobby?: boolean;
   distanceDeltaMeters?: number;
+  crownHoldSec?: number;
+  busts?: number;
+  evasions?: number;
+  zMeters?: number;
 }
 
 export interface HudSnapshot {
@@ -1172,6 +1178,7 @@ export interface RunSummary {
   evasionsCount?: number;
   crownHoldSec?: number;
   crownSteals?: number;
+  leadBonusPts?: number;
   outcome?: 'complete' | 'busted' | 'cops_win' | 'robbers_win' | 'wrecked';
   bustedByName?: string;
 }

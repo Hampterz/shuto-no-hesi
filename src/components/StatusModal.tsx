@@ -584,7 +584,11 @@ export const RunSummaryModal: React.FC<RunSummaryModalProps> = ({
                 ? `ARRESTED BY ${summary.bustedByName || 'KEISHICHO PATROL'} · ${modeLabel.toUpperCase()}`
                 : isWrecked
                   ? `OUT OF HEARTS · ${modeLabel.toUpperCase()}`
-                  : `${modeLabel.toUpperCase()} · RANK #${summary.rank} OF ${summary.totalRacers}`}
+                  : isCrownTag
+                    ? `CROWN HELD ${Math.round(summary.crownHoldSec ?? 0)}S · RANK #${summary.rank} OF ${summary.totalRacers}`
+                    : (summary.leadBonusPts ?? 0) > 0
+                      ? `${modeLabel.toUpperCase()} · RANK #${summary.rank} (+${summary.leadBonusPts?.toLocaleString()} LEAD BONUS)`
+                      : `${modeLabel.toUpperCase()} · RANK #${summary.rank} OF ${summary.totalRacers}`}
             </p>
           </div>
           <div className="text-right">

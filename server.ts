@@ -107,6 +107,7 @@ interface RacerRecord {
   combo: number;
   busts: number;
   evasions: number;
+  crownHoldSec?: number;
   hp: number; // 0..100 escape integrity for robbers
   bustedOut?: boolean;
   lastCopHitAt?: number;
@@ -897,6 +898,7 @@ function serializeRacer(r: RacerRecord, room: RoomState, now: number, forceCusto
     combo: Math.round(r.combo * 10) / 10,
     busts: r.busts,
     evasions: r.evasions,
+    crownHoldSec: Math.round((r.crownHoldSec ?? 0) * 10) / 10,
     hp: Math.round(r.hp),
     bustProgress: Math.round(r.bustProgress),
     pursuedByName: r.pursuedByName,
@@ -1763,6 +1765,7 @@ setInterval(() => {
         room.crownTagCooldownSec = Math.max(0, room.crownTagCooldownSec - dt);
         const holder = room.racers.get(room.crownHolderId);
         if (holder) {
+          holder.crownHoldSec = (holder.crownHoldSec ?? 0) + dt;
           const ptsPerSec = computeCrownHoldPointsPerSec(holder.speedKmh);
           holder.score += ptsPerSec * dt;
           const steal = evaluateCrownSteal(
@@ -3049,6 +3052,7 @@ async function startServer() {
             r.hp = 100;
             r.bustedOut = false;
             r.bustProgress = 0;
+            r.crownHoldSec = 0;
             r.pursuedByName = '';
             r.lastCopHitAt = 0;
             r.lastHeatRamAt = 0;
@@ -3076,6 +3080,7 @@ async function startServer() {
             r.hp = 100;
             r.bustedOut = false;
             r.bustProgress = 0;
+            r.crownHoldSec = 0;
             r.empReadyAt = Date.now() + 8000 + copIdx * 2000;
             r.pitRamReadyAt = Date.now() + 6000 + copIdx * 1800;
             r.pitRamUntil = 0;
@@ -3092,6 +3097,7 @@ async function startServer() {
             r.hp = 100;
             r.bustedOut = false;
             r.bustProgress = 0;
+            r.crownHoldSec = 0;
             streetIdx++;
           }
         }
