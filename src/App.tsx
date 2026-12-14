@@ -73,9 +73,12 @@ import {
   KRILLION_NO_POP_BONUS,
   KRILLION_ROUND_DURATION_SEC,
   KRILLION_ROUND_HEARTS,
+  KRILLION_TURN_DURATION_SEC,
+  advanceKrillionTurn,
   computeKrillionAutopilotInput,
   evaluateKrillionOutcomes,
   getKrillionQuestionById,
+  pickKrillionBotAnswer,
   pickKrillionQuestion,
   verifyKrillionAnswer,
 } from './game/krillion';
@@ -309,6 +312,7 @@ export default function App() {
   const initialParams =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const initialAutostart = initialParams?.get('autostart') === '1';
+  const initialKrillionParam = initialParams?.get('krillion') === '1';
   const initialCamMode: CameraMode =
     initialParams?.get('cam') === 'cockpit' ? 'cockpit' : 'chase';
   const initialModeParam = initialParams?.get('mode') as GameMode | null;
@@ -338,6 +342,7 @@ export default function App() {
       initialMapParam && initialMapParam in MAP_PRESETS
         ? initialMapParam
         : 'shuto_c1',
+    krillionEnabled: initialKrillionParam ? true : DEFAULT_ROOM_SETTINGS.krillionEnabled,
   }));
   const [playerRole, setPlayerRole] = useState<PlayerRole>(() =>
     initialRoleParam === 'cop' || initialRoleParam === 'robber' ? initialRoleParam : 'racer'
@@ -368,10 +373,18 @@ export default function App() {
   const [krillionState, setKrillionState] = useState<KrillionSyncState | null>(null);
   const [krillionFeedback, setKrillionFeedback] = useState<KrillionFeedbackToast | null>(null);
   const krillionStateRef = useRef<KrillionSyncState | null>(null);
-  const krillionNextAtRef = useRef<number>(KRILLION_FIRST_DELAY_SEC);
+  const krillionNextAtRef = useRef<number>(initialKrillionParam ? 1.5 : KRILLION_FIRST_DELAY_SEC);
   const krillionRoundNumRef = useRef<number>(0);
   const krillionBuffSecRef = useRef<number>(0);
   const krillionPenaltySecRef = useRef<number>(0);
+  const krillionBotDraftRef = useRef<{
+    turnIndex: number;
+    canonicalKey: string;
+    display: string;
+    tier: KrillionSyncState['scores'][number]['lastTier'];
+    points: number;
+    submitAtRemaining: number;
+  }>({ turnIndex: -1, canonicalKey: '', display: '', tier: 'surface', points: 100, submitAtRemaining: 4.0 });
 
   const [hud, setHud] = useState<HudSnapshot>(() => ({
     speedKmh: initialAutostart ? 0 : 182,
@@ -2317,7 +2330,7 @@ export default function App() {
           krillionBuffSecRef.current = Math.max(0, krillionBuffSecRef.current - dt);
           krillionPenaltySecRef.current = Math.max(0, krillionPenaltySecRef.current - dt);
 
-          // Solo Krillion Puffer Party round ticker
+          // Solo Krillion Puffer Party round ticker (8s turn-by-turn with CPU shrimp rival)
           if (
             isSoloRoomRef.current &&
             activeSettings.krillionEnabled &&
@@ -2325,19 +2338,77 @@ export default function App() {
             launchCountdownSecRef.current <= 0
           ) {
             const kr = krillionStateRef.current;
+            const selfKey = selfIdRef.current || 'local_self';
             if (kr && kr.active) {
               kr.remainingSec = Math.max(0, kr.remainingSec - dt);
+              kr.turnRemainingSec = Math.max(0, kr.turnRemainingSec - dt);
+
+              const activeTurnScore = kr.scores.find((s) => s.id === kr.turnPlayerId);
+              if (activeTurnScore?.isBot && kr.remainingSec > 0) {
+                const q = getKrillionQuestionById(kr.questionId);
+                if (q) {
+                  if (krillionBotDraftRef.current.turnIndex !== kr.turnIndex) {
+                    const pick = pickKrillionBotAnswer(q, kr.usedAnswers, Math.random);
+                    krillionBotDraftRef.current = {
+                      turnIndex: kr.turnIndex,
+                      canonicalKey: pick?.canonicalKey ?? '',
+                      display: pick?.display ?? '',
+                      tier: pick?.tier ?? 'surface',
+                      points: pick?.points ?? 100,
+                      submitAtRemaining: 3.1 + Math.random() * 1.4,
+                    };
+                  }
+                  const draft = krillionBotDraftRef.current;
+                  if (draft.display) {
+                    const totalTypeWindow = Math.max(0.5, kr.turnTotalSec - draft.submitAtRemaining);
+                    const elapsedInTurn = Math.max(0, kr.turnTotalSec - kr.turnRemainingSec);
+                    const progress = Math.min(1, elapsedInTurn / totalTypeWindow);
+                    const charCount = Math.max(1, Math.floor(progress * draft.display.length));
+                    activeTurnScore.liveTyping = draft.display.slice(0, charCount);
+                    if (kr.turnRemainingSec <= draft.submitAtRemaining) {
+                      if (!kr.usedAnswers.includes(draft.canonicalKey)) {
+                        kr.usedAnswers.push(draft.canonicalKey);
+                        activeTurnScore.score += draft.points;
+                        activeTurnScore.answerCount += 1;
+                        activeTurnScore.lastAnswer = draft.display;
+                        activeTurnScore.lastTier = draft.tier;
+                        activeTurnScore.bestMatch = draft.display;
+                        activeTurnScore.bestTier = draft.tier;
+                      }
+                      activeTurnScore.liveTyping = undefined;
+                      const hasNext = advanceKrillionTurn(kr);
+                      if (!hasNext) kr.remainingSec = 0;
+                    }
+                  }
+                }
+              }
+
+              if (kr.turnRemainingSec <= 0 && kr.remainingSec > 0) {
+                const timedOutPlayer = kr.scores.find((s) => s.id === kr.turnPlayerId);
+                if (timedOutPlayer) {
+                  timedOutPlayer.heartsLeft = Math.max(0, timedOutPlayer.heartsLeft - 1);
+                  timedOutPlayer.liveTyping = undefined;
+                  if (timedOutPlayer.id === selfKey) {
+                    setKrillionFeedback({ ok: false, message: 'TIME OUT! PUFFER POPPED (-1 ♥)' });
+                  }
+                }
+                const hasNext = advanceKrillionTurn(kr);
+                if (!hasNext) {
+                  kr.remainingSec = 0;
+                }
+              }
+
               if (kr.remainingSec <= 0) {
                 for (const sc of kr.scores) {
                   if (sc.score > 0 && sc.heartsLeft >= KRILLION_ROUND_HEARTS) {
                     sc.score += KRILLION_NO_POP_BONUS;
                   }
                 }
-                const summary = evaluateKrillionOutcomes(kr.scores, false);
-                const myOut = summary.outcomesById[selfIdRef.current || 'local_self'] ?? 'penalty';
+                const summary = evaluateKrillionOutcomes(kr.scores, kr.scores.length > 1);
+                const myOut = summary.outcomesById[selfKey] ?? 'penalty';
                 kr.active = false;
                 kr.lastResultSummary = { roundNumber: kr.roundNumber, ...summary };
-                krillionNextAtRef.current = KRILLION_COOLDOWN_SEC;
+                krillionNextAtRef.current = initialKrillionParam ? 2.5 : KRILLION_COOLDOWN_SEC;
                 setKrillionState({ ...kr });
                 if (myOut === 'buff_major') {
                   krillionBuffSecRef.current = 8.5;
@@ -2375,6 +2446,7 @@ export default function App() {
               if (krillionNextAtRef.current <= 0) {
                 krillionRoundNumRef.current += 1;
                 const q = pickKrillionQuestion(krillionRoundNumRef.current, Math.random);
+                const selfKey = selfIdRef.current || 'local_self';
                 const nextKr: KrillionSyncState = {
                   active: true,
                   roundNumber: krillionRoundNumRef.current,
@@ -2383,14 +2455,26 @@ export default function App() {
                   source: q.source,
                   remainingSec: KRILLION_ROUND_DURATION_SEC,
                   totalSec: KRILLION_ROUND_DURATION_SEC,
+                  turnPlayerId: selfKey,
+                  turnRemainingSec: KRILLION_TURN_DURATION_SEC,
+                  turnTotalSec: KRILLION_TURN_DURATION_SEC,
+                  turnIndex: 0,
                   usedAnswers: [],
                   scores: [
                     {
-                      id: selfIdRef.current || 'local_self',
+                      id: selfKey,
                       name: playerNameRef.current || 'YOU',
                       score: 0,
                       heartsLeft: KRILLION_ROUND_HEARTS,
                       answerCount: 0,
+                    },
+                    {
+                      id: 'krillion_bot_1',
+                      name: 'TAKU_SHRIMP',
+                      score: 0,
+                      heartsLeft: KRILLION_ROUND_HEARTS,
+                      answerCount: 0,
+                      isBot: true,
                     },
                   ],
                   lastResultSummary: kr?.lastResultSummary,
@@ -3501,6 +3585,20 @@ export default function App() {
           krillionState={krillionState}
           selfId={selfIdRef.current || 'local_self'}
           feedback={krillionFeedback}
+          onTypingChange={(txt) => {
+            if (!isSoloRoomRef.current && wsConnectedRef.current) {
+              mpRef.current?.sendKrillionTyping(txt);
+              return;
+            }
+            const kr = krillionStateRef.current;
+            const selfKey = selfIdRef.current || 'local_self';
+            if (!kr || !kr.active || kr.turnPlayerId !== selfKey) return;
+            const sc = kr.scores.find((s) => s.id === selfKey);
+            if (sc) {
+              sc.liveTyping = txt;
+              setKrillionState({ ...kr });
+            }
+          }}
           onSubmitAnswer={(ans) => {
             if (!isSoloRoomRef.current && wsConnectedRef.current) {
               mpRef.current?.sendKrillionAnswer(ans);
@@ -3508,47 +3606,56 @@ export default function App() {
             }
             const kr = krillionStateRef.current;
             if (!kr || !kr.active) return;
+            const selfKey = selfIdRef.current || 'local_self';
+            if (kr.turnPlayerId !== selfKey) {
+              setKrillionFeedback({ ok: false, message: 'WAIT YOUR TURN!' });
+              return;
+            }
             const q = getKrillionQuestionById(kr.questionId);
             if (!q) return;
-            const selfKey = selfIdRef.current || 'local_self';
             const sc = kr.scores.find((s) => s.id === selfKey);
             if (!sc || sc.heartsLeft <= 0) return;
             const res = verifyKrillionAnswer(ans, q, q.lookupIndex);
             if (res.valid && res.canonicalKey) {
               if (kr.usedAnswers.includes(res.canonicalKey)) {
-                sc.heartsLeft = Math.max(0, sc.heartsLeft - 1);
                 setKrillionFeedback({
                   ok: false,
-                  message: `Already used: ${res.matched} (-1 ♥)`,
+                  message: `Already used: ${res.matched} — try another!`,
                 });
-              } else {
-                kr.usedAnswers.push(res.canonicalKey);
-                const pts = res.points ?? 100;
-                sc.score += pts;
-                sc.answerCount += 1;
-                sc.bestMatch = res.matched;
-                sc.bestTier = res.tier;
-                setKrillionFeedback({
-                  ok: true,
-                  message: res.autocorrected
-                    ? `Accepted: ${res.matched} (corrected from "${res.typed}")`
-                    : `Accepted: ${res.matched}`,
-                  tier: res.tier,
-                  points: pts,
-                });
+                return;
+              }
+              kr.usedAnswers.push(res.canonicalKey);
+              const pts = res.points ?? 100;
+              sc.score += pts;
+              sc.answerCount += 1;
+              sc.lastAnswer = res.matched;
+              sc.lastTier = res.tier;
+              sc.liveTyping = undefined;
+              sc.bestMatch = res.matched;
+              sc.bestTier = res.tier;
+              setKrillionFeedback({
+                ok: true,
+                message: res.autocorrected
+                  ? `Accepted: ${res.matched} (corrected from "${res.typed}")`
+                  : `Accepted: ${res.matched}`,
+                tier: res.tier,
+                points: pts,
+              });
+              const hasNext = advanceKrillionTurn(kr);
+              if (!hasNext) {
+                kr.remainingSec = 0;
               }
             } else {
-              sc.heartsLeft = Math.max(0, sc.heartsLeft - 1);
               setKrillionFeedback({
                 ok: false,
                 message:
                   res.reason === 'ambiguous_typo'
-                    ? 'Ambiguous typo — be more specific! (-1 ♥)'
+                    ? 'Ambiguous typo — be more specific!'
                     : res.reason === 'exact_required'
-                      ? 'Exact spelling required on this prompt! (-1 ♥)'
+                      ? 'Exact spelling required on this prompt!'
                       : res.reason === 'too_short_for_autocorrect'
-                        ? 'Too short for autocorrect — exact spelling needed! (-1 ♥)'
-                        : 'Not recognized! (-1 ♥)',
+                        ? 'Too short for autocorrect — exact spelling needed!'
+                        : 'Not recognized — try another!',
               });
             }
             setKrillionState({ ...kr });

@@ -81,10 +81,13 @@ import {
 } from './modes';
 import {
   KRILLION_QUESTIONS,
+  KRILLION_TURN_DURATION_SEC,
+  advanceKrillionTurn,
   buildLookupIndex,
   computeKrillionAutopilotInput,
   damerauLevenshtein,
   evaluateKrillionOutcomes,
+  pickKrillionBotAnswer,
   verifyKrillionAnswer,
 } from './krillion';
 import { SCORING_CONSTANTS, createInitialScoringState, evaluateTrafficScoring } from './scoring';
@@ -3716,7 +3719,7 @@ test('Krillion Damerau-Levenshtein verifier enforces all 4 autocorrect guardrail
   assert.equal(cattRes.reason, 'too_short_for_autocorrect');
 
   // 4) First-letter lock under 8 chars (beear -> pear rejected)
-  const fruits = KRILLION_QUESTIONS.find((q) => q.id === 'fruits')!;
+  const fruits = KRILLION_QUESTIONS.find((q) => q.id === 'fruits_veggies')!;
   const beearRes = verifyKrillionAnswer('beear', fruits, fruits.lookupIndex);
   assert.equal(beearRes.valid, false);
 
@@ -3748,16 +3751,56 @@ test('Krillion Damerau-Levenshtein verifier enforces all 4 autocorrect guardrail
   assert.ok(ambigRes);
 
   // 6) Lexical prompt disables autocorrect completely (quatar -> qatar rejected)
-  const qNoU = KRILLION_QUESTIONS.find((q) => q.id === 'q_without_u')!;
-  assert.equal(qNoU.source, 'lexical');
-  const quatarRes = verifyKrillionAnswer('quatar', qNoU, qNoU.lookupIndex);
+  const qNoU = {
+    id: 'test_lexical_q',
+    prompt: 'Word with Q without U',
+    source: 'lexical' as const,
+    answers: {
+      qatar: { display: 'Qatar', tier: 'reef' as const, rarity: 40 },
+    },
+  };
+  const qNoUIndex = buildLookupIndex(qNoU);
+  const quatarRes = verifyKrillionAnswer('quatar', qNoU, qNoUIndex);
   assert.equal(quatarRes.valid, false);
   assert.equal(quatarRes.reason, 'exact_required');
-  const qatarExact = verifyKrillionAnswer('qatar', qNoU, qNoU.lookupIndex);
+  const qatarExact = verifyKrillionAnswer('qatar', qNoU, qNoUIndex);
   assert.equal(qatarExact.valid, true);
   assert.equal(qatarExact.autocorrected, false);
 
-  // 7) Outcome evaluator & safe autopilot cruise
+  // 7) Broad categories & turn-by-turn Puffer Party helpers
+  const animalsQ = KRILLION_QUESTIONS.find((q) => q.id === 'animals')!;
+  const monkeyRes = verifyKrillionAnswer('monkey', animalsQ, animalsQ.lookupIndex);
+  assert.equal(monkeyRes.valid, true);
+  assert.equal(monkeyRes.matched, 'Monkey');
+
+  const botPick = pickKrillionBotAnswer(animalsQ, ['dog', 'cat'], () => 0);
+  assert.ok(botPick && !['dog', 'cat'].includes(botPick.canonicalKey));
+
+  const turnKr = {
+    active: true,
+    roundNumber: 1,
+    questionId: 'animals',
+    prompt: animalsQ.prompt,
+    source: animalsQ.source,
+    remainingSec: 36,
+    totalSec: 36,
+    turnPlayerId: 'p1',
+    turnRemainingSec: KRILLION_TURN_DURATION_SEC,
+    turnTotalSec: KRILLION_TURN_DURATION_SEC,
+    turnIndex: 0,
+    usedAnswers: [],
+    scores: [
+      { id: 'p1', name: 'A', score: 0, heartsLeft: 3, answerCount: 0, liveTyping: 'mon' },
+      { id: 'p2', name: 'B', score: 0, heartsLeft: 3, answerCount: 0, lastAnswer: 'Cat' },
+    ],
+  };
+  assert.equal(advanceKrillionTurn(turnKr), true);
+  assert.equal(turnKr.turnPlayerId, 'p2');
+  assert.equal(turnKr.turnIndex, 1);
+  assert.equal(turnKr.scores[0].liveTyping, '');
+  assert.equal(turnKr.scores[1].lastAnswer, undefined);
+
+  // 8) Outcome evaluator & safe autopilot cruise
   const out = evaluateKrillionOutcomes(
     [
       { id: 'p1', name: 'A', score: 690, heartsLeft: 3, answerCount: 2 },

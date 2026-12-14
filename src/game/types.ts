@@ -1081,6 +1081,10 @@ export interface KrillionPlayerScore {
   bestMatch?: string;
   bestTier?: KrillionTier;
   answerCount: number;
+  liveTyping?: string;
+  lastAnswer?: string;
+  lastTier?: KrillionTier;
+  isBot?: boolean;
 }
 
 export interface KrillionSyncState {
@@ -1089,6 +1093,10 @@ export interface KrillionSyncState {
   questionId: string;
   prompt: string;
   source: 'category' | 'lexical';
+  turnPlayerId: string;
+  turnRemainingSec: number;
+  turnTotalSec: number;
+  turnIndex: number;
   remainingSec: number;
   totalSec: number;
   usedAnswers: string[];

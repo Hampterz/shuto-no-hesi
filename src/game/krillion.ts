@@ -3,6 +3,7 @@ import { RoadHazardOptions, getSafeLaneRangeAtZ, isLaneBlockedByRoadHazard } fro
 import {
   KrillionOutcome,
   KrillionPlayerScore,
+  KrillionSyncState,
   KrillionTier,
   MapId,
   NPC_DIMENSIONS,
@@ -12,7 +13,8 @@ import {
   laneToX,
 } from './types';
 
-export const KRILLION_ROUND_DURATION_SEC = 18;
+export const KRILLION_TURN_DURATION_SEC = 8;
+export const KRILLION_ROUND_DURATION_SEC = 36;
 export const KRILLION_FIRST_DELAY_SEC = 24;
 export const KRILLION_COOLDOWN_SEC = 52;
 export const KRILLION_ROUND_HEARTS = 3;
@@ -222,6 +224,61 @@ export function verifyKrillionAnswer(
   }
 
   return { valid: false, reason: 'no_match' };
+}
+
+export function advanceKrillionTurn(kr: KrillionSyncState): boolean {
+  if (!kr.scores || kr.scores.length === 0) return false;
+  const alive = kr.scores.filter((s) => s.heartsLeft > 0);
+  if (alive.length === 0) return false;
+  // In multi-shrimp rounds, end early if only 1 survivor remains after at least 1 turn
+  if (kr.scores.length > 1 && alive.length <= 1 && kr.turnIndex > 0) {
+    return false;
+  }
+
+  const curIdx = kr.scores.findIndex((s) => s.id === kr.turnPlayerId);
+  let nextPlayer: KrillionPlayerScore | null = null;
+  for (let offset = 1; offset <= kr.scores.length; offset++) {
+    const cand = kr.scores[(Math.max(0, curIdx) + offset) % kr.scores.length];
+    if (cand.heartsLeft > 0) {
+      nextPlayer = cand;
+      break;
+    }
+  }
+  if (!nextPlayer) return false;
+
+  if (curIdx >= 0 && kr.scores[curIdx]) {
+    kr.scores[curIdx].liveTyping = '';
+  }
+  nextPlayer.liveTyping = '';
+  nextPlayer.lastAnswer = undefined;
+  nextPlayer.lastTier = undefined;
+  kr.turnPlayerId = nextPlayer.id;
+  kr.turnRemainingSec = kr.turnTotalSec || KRILLION_TURN_DURATION_SEC;
+  kr.turnIndex += 1;
+  return true;
+}
+
+export function pickKrillionBotAnswer(
+  question: KrillionRawQuestion,
+  usedAnswers: string[],
+  rand: () => number = Math.random
+): { canonicalKey: string; display: string; tier: KrillionTier; points: number } | null {
+  const candidates = Object.entries(question.answers).filter(
+    ([key, meta]) => !usedAnswers.includes(key) && meta.rarity <= 78
+  );
+  const pool =
+    candidates.length > 0
+      ? candidates
+      : Object.entries(question.answers).filter(([key]) => !usedAnswers.includes(key));
+  if (pool.length === 0) return null;
+  const [canonicalKey, meta] = pool[Math.floor(rand() * pool.length)];
+  const tierMeta = KRILLION_TIER_META[meta.tier] ?? KRILLION_TIER_META.surface;
+  return {
+    canonicalKey,
+    display: meta.display,
+    tier: meta.tier,
+    points: tierMeta.points,
+  };
 }
 
 export function evaluateKrillionOutcomes(

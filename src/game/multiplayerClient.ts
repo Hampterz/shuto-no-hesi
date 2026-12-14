@@ -602,6 +602,11 @@ export class MultiplayerClient {
     this.ws.send(JSON.stringify({ type: 'krillion:answer', answer }));
   }
 
+  public sendKrillionTyping(text: string): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'krillion:typing', text }));
+  }
+
   public sendPlayerReturnLobby(): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({ type: 'player:return_lobby' }));
