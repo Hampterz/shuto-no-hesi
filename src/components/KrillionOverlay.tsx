@@ -25,18 +25,18 @@ const PixelShrimpPedestal: React.FC<{
 }> = ({ active, eliminated }) => (
   <div
     className={`relative flex flex-col items-center select-none transition-transform duration-200 ${
-      active ? 'scale-110' : 'scale-95'
+      active ? 'scale-110' : 'scale-100'
     } ${eliminated ? 'opacity-40 grayscale' : ''}`}
   >
     {active && (
       <div
-        className="absolute -inset-2 rounded-full blur-md pointer-events-none"
-        style={{ background: 'radial-gradient(circle, rgba(251,113,133,0.42), transparent 70%)' }}
+        className="absolute -inset-3 rounded-full blur-md pointer-events-none"
+        style={{ background: 'radial-gradient(circle, rgba(251,113,133,0.48), transparent 70%)' }}
       />
     )}
     <svg
-      width="54"
-      height="46"
+      width="74"
+      height="62"
       viewBox="0 0 18 16"
       className="relative z-10"
       style={{ imageRendering: 'pixelated' }}
@@ -61,56 +61,128 @@ const PixelShrimpPedestal: React.FC<{
   </div>
 );
 
-/** Crisp pixel-art rotating pufferfish pointing "down" (+Y / 180deg base) toward its angle */
+/**
+ * High-detail 32x32 pixel-art pufferfish pointing DOWN (+Y = 90deg) toward the active shrimp.
+ * Smoothly inflates from 0.78x -> 1.64x as turn timer runs down, wobbles under pressure,
+ * and turns bright warning red right before popping!
+ */
 const PixelPufferfish: React.FC<{
   angleDeg: number;
-  urgent: boolean;
-}> = ({ angleDeg, urgent }) => (
-  <div
-    className="relative flex items-center justify-center pointer-events-none"
-    style={{
-      transform: `rotate(${angleDeg}deg) scale(${urgent ? 1.15 : 1.0})`,
-      transition: 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)',
-    }}
-  >
-    <svg
-      width="74"
-      height="86"
-      viewBox="0 0 16 20"
+  progress: number; // 0 = fresh turn, 1 = about to explode
+  shakeX: number;
+  shakeY: number;
+}> = ({ angleDeg, progress, shakeX, shakeY }) => {
+  const clamped = Math.max(0, Math.min(1, progress));
+  // Smooth inflation curve: grows bigger and bigger as time runs out
+  const scale = 0.78 + clamped * 0.86;
+  // Red danger phase in final ~28% of the turn
+  const redPhase = clamped > 0.72 ? (clamped - 0.72) / 0.28 : 0;
+  const isDangerRed = redPhase > 0.15;
+
+  // Dynamic pixel palette: golden-olive -> hot orange -> danger crimson before pop
+  const bodyDark = redPhase > 0.55 ? '#991b1b' : isDangerRed ? '#c2410c' : '#a16207';
+  const bodyMain = redPhase > 0.55 ? '#dc2626' : isDangerRed ? '#ea580c' : '#eab308';
+  const bodyLight = redPhase > 0.55 ? '#f87171' : isDangerRed ? '#fb923c' : '#facc15';
+  const bellyMain = redPhase > 0.55 ? '#fecaca' : isDangerRed ? '#fed7aa' : '#fef3c7';
+  const bellyShadow = redPhase > 0.55 ? '#fca5a5' : isDangerRed ? '#fdba74' : '#fde68a';
+  const spikeColor = redPhase > 0.4 ? '#ffedd5' : '#fef08a';
+  const mouthColor = redPhase > 0.4 ? '#7f1d1d' : '#f43f5e';
+
+  return (
+    <div
+      className="relative flex items-center justify-center pointer-events-none"
       style={{
-        imageRendering: 'pixelated',
-        filter: urgent
-          ? 'drop-shadow(0 0 14px rgba(251,113,133,0.75))'
-          : 'drop-shadow(0 0 10px rgba(250,204,21,0.35))',
+        transform: `translate(${shakeX}px, ${shakeY}px) rotate(${angleDeg}deg) scale(${scale})`,
+        transition: 'rotate 260ms cubic-bezier(0.22, 1, 0.36, 1)',
       }}
     >
-      {/* Tail fin (top, points away from target) */}
-      <rect x="6" y="0" width="4" height="2" fill="#eab308" />
-      <rect x="5" y="2" width="6" height="1" fill="#ca8a04" />
-      {/* Spikes */}
-      <rect x="2" y="5" width="1" height="2" fill="#fef08a" />
-      <rect x="13" y="5" width="1" height="2" fill="#fef08a" />
-      <rect x="1" y="9" width="1" height="2" fill="#fef08a" />
-      <rect x="14" y="9" width="1" height="2" fill="#fef08a" />
-      <rect x="2" y="13" width="1" height="2" fill="#fef08a" />
-      <rect x="13" y="13" width="1" height="2" fill="#fef08a" />
-      {/* Puffer body (golden back + cream belly) */}
-      <rect x="4" y="3" width="8" height="13" fill="#eab308" />
-      <rect x="3" y="5" width="10" height="9" fill="#eab308" />
-      <rect x="8" y="4" width="4" height="11" fill="#fef3c7" />
-      <rect x="9" y="6" width="4" height="7" fill="#fef3c7" />
-      {/* Spots */}
-      <rect x="5" y="6" width="2" height="2" fill="#a16207" />
-      <rect x="4" y="10" width="2" height="2" fill="#a16207" />
-      {/* Eyes + Nose/Mouth at bottom (pointing directly at active shrimp!) */}
-      <rect x="4" y="14" width="2" height="2" fill="#090d16" />
-      <rect x="10" y="14" width="2" height="2" fill="#090d16" />
-      <rect x="7" y="16" width="2" height="2" fill={urgent ? '#fb7185' : '#f43f5e'} />
-      {/* Pointer arrow tip */}
-      <rect x="7" y="18" width="2" height="2" fill="#fde047" />
-    </svg>
-  </div>
-);
+      {redPhase > 0.05 && (
+        <div
+          className="absolute -inset-4 rounded-full pointer-events-none"
+          style={{
+            background: `radial-gradient(circle, rgba(239,68,68,${(0.25 + redPhase * 0.55).toFixed(2)}) 0%, transparent 70%)`,
+          }}
+        />
+      )}
+      <svg
+        width="104"
+        height="118"
+        viewBox="0 0 32 36"
+        className="relative z-10"
+        style={{
+          imageRendering: 'pixelated',
+          filter:
+            redPhase > 0.2
+              ? `drop-shadow(0 0 ${Math.round(10 + redPhase * 16)}px rgba(239,68,68,0.9))`
+              : 'drop-shadow(0 0 10px rgba(250,204,21,0.38))',
+        }}
+      >
+        {/* Tail fin (top, points away from active shrimp) */}
+        <rect x="12" y="1" width="8" height="2" fill={bodyDark} />
+        <rect x="11" y="3" width="10" height="2" fill={bodyMain} />
+        <rect x="13" y="5" width="6" height="2" fill={bodyDark} />
+
+        {/* Outer outline & plump round body */}
+        <rect x="10" y="7" width="12" height="2" fill={bodyDark} />
+        <rect x="8" y="9" width="16" height="2" fill={bodyDark} />
+        <rect x="6" y="11" width="20" height="14" fill={bodyDark} />
+        <rect x="8" y="25" width="16" height="3" fill={bodyDark} />
+        <rect x="10" y="28" width="12" height="2" fill={bodyDark} />
+
+        {/* Golden/Red dorsal body fill */}
+        <rect x="10" y="8" width="12" height="20" fill={bodyMain} />
+        <rect x="8" y="10" width="16" height="16" fill={bodyMain} />
+        <rect x="7" y="12" width="18" height="12" fill={bodyMain} />
+        {/* Highlight ridge */}
+        <rect x="9" y="10" width="4" height="12" fill={bodyLight} />
+        <rect x="8" y="13" width="2" height="8" fill={bodyLight} />
+
+        {/* Cream / Puffed Belly on right-hand/lower side */}
+        <rect x="16" y="9" width="6" height="18" fill={bellyMain} />
+        <rect x="18" y="11" width="6" height="14" fill={bellyMain} />
+        <rect x="17" y="25" width="5" height="2" fill={bellyShadow} />
+        <rect x="15" y="10" width="2" height="15" fill={bellyShadow} />
+
+        {/* Dorsal spots */}
+        <rect x="10" y="12" width="3" height="2" fill={bodyDark} />
+        <rect x="9" y="17" width="2" height="3" fill={bodyDark} />
+        <rect x="12" y="20" width="2" height="2" fill={bodyDark} />
+
+        {/* Side pectoral fins */}
+        <rect x="4" y="15" width="2" height="4" fill={bodyLight} />
+        <rect x="3" y="16" width="1" height="2" fill={bodyDark} />
+        <rect x="26" y="15" width="2" height="4" fill={bellyShadow} />
+        <rect x="28" y="16" width="1" height="2" fill={bodyDark} />
+
+        {/* Sharp Puffer Spikes (extend further as it inflates) */}
+        <rect x="4" y="10" width="2" height="2" fill={spikeColor} />
+        <rect x="26" y="10" width="2" height="2" fill={spikeColor} />
+        <rect x="3" y="20" width="3" height="2" fill={spikeColor} />
+        <rect x="26" y="20" width="3" height="2" fill={spikeColor} />
+        <rect x="6" y="25" width="2" height="2" fill={spikeColor} />
+        <rect x="24" y="25" width="2" height="2" fill={spikeColor} />
+        <rect x="7" y="7" width="2" height="2" fill={spikeColor} />
+        <rect x="23" y="7" width="2" height="2" fill={spikeColor} />
+
+        {/* Big expressive eyes + white glint (pointing at active player!) */}
+        <rect x="9" y="22" width="4" height="4" fill="#ffffff" />
+        <rect x="10" y="23" width="3" height="3" fill="#090d16" />
+        <rect x="10" y="23" width="1" height="1" fill="#ffffff" />
+
+        <rect x="19" y="22" width="4" height="4" fill="#ffffff" />
+        <rect x="19" y="23" width="3" height="3" fill="#090d16" />
+        <rect x="20" y="23" width="1" height="1" fill="#ffffff" />
+
+        {/* Puffed O-mouth + Pointer beak */}
+        <rect x="14" y="27" width="4" height="3" fill={mouthColor} />
+        <rect x="15" y="28" width="2" height="1" fill="#090d16" />
+        {/* Crisp direction pointer tip at bottom */}
+        <rect x="15" y="31" width="2" height="2" fill="#fde047" />
+        <rect x="14" y="30" width="4" height="1" fill="#facc15" />
+      </svg>
+    </div>
+  );
+};
 
 export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
   krillionState,
@@ -121,6 +193,36 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
 }) => {
   const [inputVal, setInputVal] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  // Smooth 60fps local timer interpolation so pufferfish inflation & fuse ring are never choppy
+  const turnSyncRef = useRef<{ baseSec: number; syncedAt: number }>({
+    baseSec: krillionState.turnRemainingSec,
+    syncedAt: performance.now(),
+  });
+  const [liveClock, setLiveClock] = useState<{ remaining: number; now: number }>(() => ({
+    remaining: krillionState.turnRemainingSec,
+    now: performance.now(),
+  }));
+
+  useEffect(() => {
+    turnSyncRef.current = {
+      baseSec: krillionState.turnRemainingSec,
+      syncedAt: performance.now(),
+    };
+  }, [krillionState.turnRemainingSec, krillionState.turnIndex, krillionState.roundNumber]);
+
+  useEffect(() => {
+    if (!krillionState.active) return;
+    let raf = 0;
+    const tick = (now: number) => {
+      const elapsed = Math.max(0, (now - turnSyncRef.current.syncedAt) / 1000);
+      const remaining = Math.max(0, turnSyncRef.current.baseSec - elapsed);
+      setLiveClock({ remaining, now });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [krillionState.active]);
 
   const isMyTurn = krillionState.turnPlayerId === selfId;
   const activePlayer = krillionState.scores.find((s) => s.id === krillionState.turnPlayerId);
@@ -175,12 +277,15 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
     inputRef.current?.focus();
   };
 
-  const turnPct = Math.max(
-    0,
-    Math.min(100, (krillionState.turnRemainingSec / Math.max(1, krillionState.turnTotalSec)) * 100)
-  );
-  const urgent = krillionState.turnRemainingSec <= 3.0;
-  const ringCircumference = 2 * Math.PI * 22;
+  const turnTotal = Math.max(1, krillionState.turnTotalSec || 8);
+  const turnRemaining = liveClock.remaining;
+  const turnPct = Math.max(0, Math.min(100, (turnRemaining / turnTotal) * 100));
+  const inflationProgress = 1 - turnPct / 100;
+  const urgent = inflationProgress >= 0.72;
+  const shakeAmp = inflationProgress > 0.55 ? (inflationProgress - 0.55) * 11 : 0;
+  const shakeX = shakeAmp > 0 ? Math.sin(liveClock.now * 0.055) * shakeAmp : 0;
+  const shakeY = shakeAmp > 0 ? Math.cos(liveClock.now * 0.072) * (shakeAmp * 0.65) : 0;
+  const ringCircumference = 2 * Math.PI * 28;
   const ringOffset = ringCircumference * (1 - turnPct / 100);
 
   return (
@@ -190,7 +295,7 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
     >
       {/* Large Underwater Pixel Puffer Party Arena */}
       <div
-        className="w-full max-w-[780px] h-[min(82vh,660px)] flex flex-col justify-between relative overflow-hidden border-2 border-[#3b608f] shadow-[0_0_50px_rgba(8,20,40,0.88)] pointer-events-auto"
+        className="w-full max-w-[920px] h-[min(88vh,740px)] flex flex-col justify-between relative overflow-hidden border-2 border-[#3b608f] shadow-[0_0_50px_rgba(8,20,40,0.88)] pointer-events-auto"
         style={{
           background:
             'radial-gradient(circle at 50% 48%, rgba(30,68,112,0.92) 0%, rgba(16,38,68,0.95) 55%, rgba(9,21,41,0.97) 100%)',
@@ -206,38 +311,43 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
         />
 
         {/* Top-Right Auto-Cruise Status */}
-        <div className="absolute top-2.5 right-3 z-20 flex items-center gap-2">
-          <span className="px-2 py-0.5 bg-emerald-950/90 border border-emerald-400/70 font-pixel text-[6px] text-emerald-300">
+        <div className="absolute top-3 right-3.5 z-20 flex items-center gap-2">
+          <span className="px-2.5 py-1 bg-emerald-950/90 border border-emerald-400/70 font-pixel text-[8px] text-emerald-300">
             AUTO-CRUISE ON
           </span>
-          <span className="px-2 py-0.5 bg-[#0a1324]/90 border border-[#2f4b75] font-pixel text-[6px] text-cyan-200 tabular-nums">
+          <span className="px-2.5 py-1 bg-[#0a1324]/90 border border-[#2f4b75] font-pixel text-[8px] text-cyan-200 tabular-nums">
             ROUND {krillionState.remainingSec.toFixed(0)}S
           </span>
         </div>
 
-        {/* Top Category Prompt Card (matching screenshot) */}
-        <div className="relative z-10 px-4 pt-3.5 sm:pt-4 flex justify-center">
-          <div className="w-full max-w-[600px] bg-[#0b1322]/94 border-2 border-[#2b4268] px-4 py-3 shadow-[0_6px_0_rgba(5,9,18,0.75)]">
-            <div className="font-pixel text-[7px] text-rose-400 tracking-widest mb-1">
+        {/* Top Category Prompt Card */}
+        <div className="relative z-10 px-4 pt-4 sm:pt-5 flex justify-center">
+          <div className="w-full max-w-[740px] bg-[#0b1322]/94 border-2 border-[#2b4268] px-5 py-3.5 shadow-[0_6px_0_rgba(5,9,18,0.75)]">
+            <div className="font-pixel text-[9px] sm:text-[10px] text-rose-400 tracking-widest mb-1.5">
               CATEGORY #{krillionState.roundNumber}
             </div>
-            <h3 className="font-pixel text-[13px] sm:text-[17px] text-white leading-snug tracking-wide">
+            <h3 className="font-pixel text-[18px] sm:text-[23px] text-white leading-snug tracking-wide">
               {krillionState.prompt}
             </h3>
-            <div className="font-retro text-[13.5px] text-slate-400 mt-1 flex items-center justify-between gap-2">
+            <div className="font-retro text-[16px] sm:text-[17px] text-slate-300 mt-1.5 flex items-center justify-between gap-2">
               <span>▼ any valid answer passes the puffer · no repeats ▼</span>
-              <span className="text-amber-300 font-pixel text-[7px]">
+              <span className="text-amber-300 font-pixel text-[10px] sm:text-[11px]">
                 YOU: {selfScore.score} PTS
               </span>
             </div>
           </div>
         </div>
 
-        {/* Center Underwater Arena: Shrimp Pedestals + Rotating Pufferfish */}
+        {/* Center Underwater Arena: Shrimp Pedestals + Live-Inflating Rotating Pufferfish */}
         <div className="relative flex-1 w-full my-1">
-          {/* Center Rotating Pufferfish */}
+          {/* Center Rotating & Inflating Pufferfish */}
           <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10">
-            <PixelPufferfish angleDeg={activeAngleDeg} urgent={urgent} />
+            <PixelPufferfish
+              angleDeg={activeAngleDeg}
+              progress={inflationProgress}
+              shakeX={shakeX}
+              shakeY={shakeY}
+            />
           </div>
 
           {/* Player Shrimps around the Arena */}
@@ -255,10 +365,10 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
                 data-testid={`krillion-shrimp-${isSelf ? 'self' : p.id}`}
               >
                 {/* Live typing box (ONLY on active player's turn) OR submitted answer above shrimp */}
-                <div className="min-h-[24px] mb-1 flex items-center justify-center">
+                <div className="min-h-[30px] mb-1.5 flex items-center justify-center">
                   {isTurn ? (
                     <div
-                      className="px-2.5 py-1 bg-[#080f1e]/95 border border-rose-400 font-pixel text-[8px] text-white min-w-[96px] max-w-[200px] text-center truncate shadow-[0_2px_8px_rgba(244,63,94,0.35)]"
+                      className="px-3 py-1.5 bg-[#080f1e]/95 border-2 border-rose-400 font-pixel text-[11px] sm:text-[12px] text-white min-w-[125px] max-w-[240px] text-center truncate shadow-[0_2px_10px_rgba(244,63,94,0.4)]"
                       data-testid="krillion-active-typing-box"
                     >
                       {(isSelf ? inputVal : p.liveTyping) ? (
@@ -272,7 +382,7 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
                     </div>
                   ) : p.lastAnswer ? (
                     <div
-                      className="px-2 py-0.5 bg-[#091224]/92 border font-pixel text-[7px] truncate max-w-[180px]"
+                      className="px-3 py-1 bg-[#091224]/92 border-2 font-pixel text-[10px] sm:text-[11px] truncate max-w-[220px]"
                       style={{ borderColor: tierColor, color: tierColor }}
                       data-testid="krillion-last-answer"
                     >
@@ -284,20 +394,20 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
                 <PixelShrimpPedestal active={isTurn} eliminated={eliminated} />
 
                 {/* Name + Hearts + Score underneath pedestal */}
-                <div className="mt-1 flex flex-col items-center">
+                <div className="mt-1.5 flex flex-col items-center">
                   <span
-                    className={`font-pixel text-[7.5px] tracking-wide ${
-                      isTurn ? 'text-rose-300' : isSelf ? 'text-cyan-200' : 'text-slate-200'
+                    className={`font-pixel text-[10px] sm:text-[11.5px] tracking-wide ${
+                      isTurn ? 'text-rose-300' : isSelf ? 'text-cyan-200' : 'text-slate-100'
                     }`}
                   >
                     {p.name}
                     {p.score > 0 ? ` · ${p.score}` : ''}
                   </span>
-                  <div className="flex items-center gap-0.5 mt-0.5">
+                  <div className="flex items-center gap-1 mt-1">
                     {Array.from({ length: KRILLION_ROUND_HEARTS }).map((_, idx) => (
                       <Heart
                         key={idx}
-                        className={`w-3 h-3 ${
+                        className={`w-4 h-4 ${
                           idx < p.heartsLeft ? 'text-rose-400 fill-rose-500' : 'text-slate-700'
                         }`}
                       />
@@ -309,17 +419,17 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
           })}
         </div>
 
-        {/* Bottom Turn Indicator, Feedback, Fuse Gauge & Input Bar (matching screenshot) */}
-        <div className="relative z-20 px-3 sm:px-5 pb-3.5 space-y-1.5">
+        {/* Bottom Turn Indicator, Feedback, Fuse Gauge & Input Bar */}
+        <div className="relative z-20 px-4 sm:px-6 pb-4 space-y-2">
           <div className="flex items-center justify-between px-1">
-            <span className="font-pixel text-[7px] text-rose-300">
+            <span className="font-pixel text-[10px] sm:text-[11px] text-rose-300">
               {isMyTurn
-                ? '▸ your puffer · type an answer'
-                : `▸ ${activePlayer?.name ?? 'RIVAL'}'s puffer · ${krillionState.turnRemainingSec.toFixed(1)}s`}
+                ? `▸ your puffer · ${turnRemaining.toFixed(1)}s`
+                : `▸ ${activePlayer?.name ?? 'RIVAL'}'s puffer · ${turnRemaining.toFixed(1)}s`}
             </span>
             {feedback && (
               <span
-                className={`font-retro text-[14px] ${
+                className={`font-retro text-[17px] sm:text-[19px] ${
                   feedback.ok ? 'text-emerald-300' : 'text-amber-300'
                 }`}
                 data-testid="krillion-feedback"
@@ -332,35 +442,35 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
             )}
           </div>
 
-          <form onSubmit={handleSubmit} className="flex items-center gap-2.5">
+          <form onSubmit={handleSubmit} className="flex items-center gap-3">
             {/* Circular Radial Fuse & Hearts Dial */}
-            <div className="relative w-12 h-12 shrink-0 flex items-center justify-center">
-              <svg width="48" height="48" className="-rotate-90">
+            <div className="relative w-16 h-16 shrink-0 flex items-center justify-center">
+              <svg width="64" height="64" className="-rotate-90">
                 <circle
-                  cx="24"
-                  cy="24"
-                  r="22"
+                  cx="32"
+                  cy="32"
+                  r="28"
                   fill="#080f1e"
                   stroke="#1f3152"
-                  strokeWidth="3"
+                  strokeWidth="4"
                 />
                 <circle
-                  cx="24"
-                  cy="24"
-                  r="22"
+                  cx="32"
+                  cy="32"
+                  r="28"
                   fill="none"
-                  stroke={urgent ? '#fb7185' : '#38bdf8'}
-                  strokeWidth="3"
+                  stroke={urgent ? '#ef4444' : '#38bdf8'}
+                  strokeWidth="4"
                   strokeDasharray={ringCircumference}
                   strokeDashoffset={ringOffset}
                 />
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center leading-none">
-                <span className="font-pixel text-[8px] text-rose-400">
+                <span className="font-pixel text-[10px] text-rose-400">
                   ♥{selfScore.heartsLeft}
                 </span>
-                <span className="font-pixel text-[6px] text-slate-300 mt-0.5 tabular-nums">
-                  {krillionState.turnRemainingSec.toFixed(0)}s
+                <span className="font-pixel text-[8px] text-slate-200 mt-1 tabular-nums">
+                  {turnRemaining.toFixed(1)}s
                 </span>
               </div>
             </div>
@@ -386,7 +496,7 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
                     ? 'your puffer - type!'
                     : `waiting for ${activePlayer?.name ?? 'rival'}...`
               }
-              className={`flex-1 bg-[#080f1e]/95 border-2 px-3.5 py-2.5 font-pixel text-[10px] text-white outline-none transition-colors disabled:opacity-55 ${
+              className={`flex-1 bg-[#080f1e]/95 border-2 px-4 py-3 font-pixel text-[12px] sm:text-[13px] text-white outline-none transition-colors disabled:opacity-55 ${
                 isMyTurn
                   ? 'border-[#38bdf8] focus:border-[#fde047]'
                   : 'border-[#253a5e]'
@@ -397,10 +507,10 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
             <button
               type="submit"
               disabled={!isMyTurn || puffedOut || !inputVal.trim()}
-              className="px-4 py-2.5 bg-[#7f2d45] hover:bg-[#9f3756] border-2 border-rose-400/70 font-pixel text-[8.5px] text-white flex items-center gap-1.5 disabled:opacity-40"
+              className="px-5 py-3 bg-[#7f2d45] hover:bg-[#9f3756] border-2 border-rose-400/70 font-pixel text-[11px] text-white flex items-center gap-2 disabled:opacity-40"
               data-testid="krillion-submit-btn"
             >
-              <Send className="w-3.5 h-3.5" />
+              <Send className="w-4 h-4" />
               SEND
             </button>
           </form>

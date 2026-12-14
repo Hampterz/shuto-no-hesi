@@ -377,6 +377,7 @@ export default function App() {
   const krillionRoundNumRef = useRef<number>(0);
   const krillionBuffSecRef = useRef<number>(0);
   const krillionPenaltySecRef = useRef<number>(0);
+  const krillionTestBotRef = useRef<boolean>(Boolean(initialKrillionParam));
   const krillionBotDraftRef = useRef<{
     turnIndex: number;
     canonicalKey: string;
@@ -1060,6 +1061,7 @@ export default function App() {
   );
 
   const startSoloGame = useCallback(() => {
+    krillionTestBotRef.current = false;
     soloSetupOpenRef.current = false;
     pendingCreateRoomRef.current = true;
     isSoloRoomRef.current = true;
@@ -1091,6 +1093,7 @@ export default function App() {
     settingsRef.current = nextSettings;
     setRoomSettings(nextSettings);
     startSoloGame();
+    krillionTestBotRef.current = true;
     krillionNextAtRef.current = 0.8;
   }, [startSoloGame]);
 
@@ -2477,14 +2480,18 @@ export default function App() {
                       heartsLeft: KRILLION_ROUND_HEARTS,
                       answerCount: 0,
                     },
-                    {
-                      id: 'krillion_bot_1',
-                      name: 'TAKU_SHRIMP',
-                      score: 0,
-                      heartsLeft: KRILLION_ROUND_HEARTS,
-                      answerCount: 0,
-                      isBot: true,
-                    },
+                    ...(krillionTestBotRef.current
+                      ? [
+                          {
+                            id: 'krillion_bot_1',
+                            name: 'TAKU_SHRIMP',
+                            score: 0,
+                            heartsLeft: KRILLION_ROUND_HEARTS,
+                            answerCount: 0,
+                            isBot: true,
+                          },
+                        ]
+                      : []),
                   ],
                   lastResultSummary: kr?.lastResultSummary,
                 };
