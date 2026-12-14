@@ -45,7 +45,7 @@ export type PlayerRole = 'racer' | 'cop' | 'robber';
 
 export type DrivetrainMode = 'AWD' | 'RWD';
 
-export type PixelResolution = '16bit' | '32bit' | 'crisp';
+export type PixelResolution = '16bit' | '32bit' | 'crisp' | 'fhd' | 'native';
 
 export type CameraMode = 'chase' | 'cockpit';
 

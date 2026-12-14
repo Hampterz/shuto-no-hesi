@@ -1188,29 +1188,31 @@ export const GaragePanel: React.FC<GaragePanelProps> = ({
             {/* TAB 3: GRAPHICS */}
             {tab === 'graphics' && (
               <div className="space-y-3.5" data-testid="garage-graphics-panel">
-                <SettingTooltip text="Controls the internal rendering sharpness. 16-Bit gives a classic arcade pixel look and highest FPS; Crisp HD gives razor-sharp lines.">
+                <SettingTooltip text="Controls the internal rendering sharpness. 16-Bit gives a retro look & highest FPS; 1080P FHD & Native match your display without pixelation.">
                   <div className="bg-[#0d1424] border border-[#22304c] p-3 space-y-2">
                     <div>
                       <span className="block font-pixel text-[8px] text-cyan-300">
-                        PIXEL SHADER RESOLUTION
+                        RENDER RESOLUTION
                       </span>
                       <span className="font-retro text-[13.5px] text-slate-400">
-                        Adjusts internal render sharpness for retro look or higher FPS
+                        Choose retro pixel look, 1080P Full HD, or Native screen resolution
                       </span>
                     </div>
-                    <div className="grid grid-cols-3 gap-1.5">
+                    <div className="grid grid-cols-5 gap-1">
                       {(
                         [
-                          { id: '16bit', label: '16-BIT RETRO' },
-                          { id: '32bit', label: '32-BIT ARCADE' },
-                          { id: 'crisp', label: 'CRISP HI-BIT' },
+                          { id: '16bit', label: '16-BIT' },
+                          { id: '32bit', label: '32-BIT' },
+                          { id: 'crisp', label: '768P HD' },
+                          { id: 'fhd', label: '1080P FHD' },
+                          { id: 'native', label: 'NATIVE' },
                         ] as const
                       ).map((opt) => (
                         <button
                           key={opt.id}
                           type="button"
                           onClick={() => onGraphicsChange({ resolution: opt.id })}
-                          className={`py-2.5 border-2 font-pixel text-[6.5px] ${
+                          className={`py-2.5 border-2 font-pixel text-[6px] ${
                             graphics.resolution === opt.id
                               ? 'border-[#38bdf8] bg-[#162847] text-white'
                               : 'border-[#24324d] bg-[#090e1a] text-slate-300'

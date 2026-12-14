@@ -193,6 +193,8 @@ const RES_DIMENSIONS: Record<PixelResolution, [number, number]> = {
   '16bit': [640, 360],
   '32bit': [1024, 576],
   crisp: [1366, 768],
+  fhd: [1920, 1080],
+  native: [1920, 1080],
 };
 
 interface RemoteRigEntry {
@@ -1997,9 +1999,22 @@ export class ShutoScene {
 
   public setResolution(res: PixelResolution): void {
     this.currentResolution = res;
-    const [w, h] = RES_DIMENSIONS[res];
-    this.renderer.setSize(w, h, false);
     const rect = this.container.getBoundingClientRect();
+    let [w, h] = RES_DIMENSIONS[res] ?? RES_DIMENSIONS.crisp;
+    if (res === 'native' && rect.width > 0 && rect.height > 0) {
+      const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+      w = Math.max(640, Math.min(3840, Math.round(rect.width * dpr)));
+      h = Math.max(360, Math.min(2160, Math.round(rect.height * dpr)));
+    }
+    this.renderer.setSize(w, h, false);
+    const canvas = this.renderer.domElement;
+    if (res === 'fhd' || res === 'native') {
+      canvas.classList.remove('pixel-canvas');
+      canvas.style.imageRendering = 'auto';
+    } else {
+      canvas.classList.add('pixel-canvas');
+      canvas.style.imageRendering = '';
+    }
     const aspect = rect.width > 0 && rect.height > 0 ? rect.width / rect.height : w / h;
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
@@ -2023,6 +2038,9 @@ export class ShutoScene {
     const rect = this.container.getBoundingClientRect();
     const w = Math.max(320, Math.floor(rect.width));
     const h = Math.max(180, Math.floor(rect.height));
+    if (this.currentResolution === 'native') {
+      this.setResolution('native');
+    }
     if (this.overlayCanvas.width !== w || this.overlayCanvas.height !== h) {
       this.overlayCanvas.width = w;
       this.overlayCanvas.height = h;

@@ -266,26 +266,28 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             <span className="font-retro text-[13px] text-slate-400">HOVER 1S FOR INFO</span>
           </div>
 
-          <SettingTooltip text="Changes internal render resolution. Lower pixel modes give a chunky arcade look and boost FPS on older laptops.">
+          <SettingTooltip text="Changes render resolution. Pick 1080P FHD or Native to match your screen with zero pixelation, or lower modes for retro style & higher FPS.">
             <div>
               <SettingRowHeader
-                title="PIXEL RESOLUTION"
-                subtitle="Sharpness vs retro pixel look & FPS"
+                title="RENDER RESOLUTION"
+                subtitle="Retro pixel look vs 1080P FHD / Native monitor sharpness"
                 accentClass="text-cyan-200"
               />
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-5 gap-1">
                 {(
                   [
                     { id: '16bit', label: '16-BIT' },
                     { id: '32bit', label: '32-BIT' },
-                    { id: 'crisp', label: 'CRISP HD' },
+                    { id: 'crisp', label: '768P HD' },
+                    { id: 'fhd', label: '1080P' },
+                    { id: 'native', label: 'NATIVE' },
                   ] as const
                 ).map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
                     onClick={() => onGraphicsChange({ resolution: opt.id })}
-                    className={`py-1.5 border font-pixel text-[6.5px] ${
+                    className={`py-1.5 border font-pixel text-[6px] ${
                       graphics.resolution === opt.id
                         ? 'border-cyan-400 bg-[#162847] text-white'
                         : 'border-[#24324d] bg-[#090e1a] text-slate-300'
