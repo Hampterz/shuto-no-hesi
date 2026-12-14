@@ -12,7 +12,6 @@ import {
   Ghost,
   Heart,
   Link2,
-  Navigation,
   Pause,
   Radio,
   Shield,
@@ -56,7 +55,6 @@ interface GameHudProps {
   onToggleFog?: () => void;
   onToggleInteriorNeon?: () => void;
   onToggleDrivetrain: () => void;
-  onTeleportToPack?: () => void;
   onTriggerEmp?: () => void;
   onTriggerPitRam?: () => void;
   onTriggerJammer?: () => void;
@@ -97,7 +95,6 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   onTogglePassive,
   onToggleSiren,
   onToggleDrivetrain,
-  onTeleportToPack,
   onTriggerEmp,
   onTriggerPitRam,
   onTriggerJammer,
@@ -331,6 +328,18 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                         {entry.name}
                         {entry.isHost ? '★' : ''}
                       </span>
+                      {!entry.isSelf && typeof entry.distanceDeltaMeters === 'number' && (
+                        <span
+                          className={`font-retro text-[12px] shrink-0 ${
+                            entry.distanceDeltaMeters >= 0 ? 'text-cyan-300' : 'text-slate-400'
+                          }`}
+                          data-testid={`leaderboard-dist-${entry.id}`}
+                        >
+                          {entry.distanceDeltaMeters >= 0
+                            ? `+${entry.distanceDeltaMeters}m`
+                            : `${entry.distanceDeltaMeters}m`}
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       {entry.combo > 1.0 && (
@@ -346,24 +355,6 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                 ))}
               </div>
             </div>
-
-            {/* JOIN PACK CATCH-UP BUTTON */}
-            {onTeleportToPack && hud.settings.gameMode !== 'cops_robbers_pvp' && (hud.humanCount ?? 1) > 1 && (hud.packGapMeters ?? 0) > 180 && (
-              <button
-                type="button"
-                onClick={onTeleportToPack}
-                className="pixel-btn px-2.5 py-1.5 w-[212px] sm:w-[252px] border-cyan-400 bg-[#0b2438]/95 hover:bg-[#123654] font-pixel text-[6.5px] text-cyan-200 flex items-center justify-between gap-2 pointer-events-auto"
-                data-testid="teleport-pack-btn"
-              >
-                <span className="flex items-center gap-1.5">
-                  <Navigation className="w-3 h-3 text-[#fde047]" />
-                  JOIN PACK
-                </span>
-                <span className="font-retro text-[13px] text-[#fde047]">
-                  {hud.packGapMeters}M GAP
-                </span>
-              </button>
-            )}
 
             {/* CREW MODE SHARED SCORE CARD */}
             {isCrewMode && (

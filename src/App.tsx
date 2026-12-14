@@ -828,6 +828,7 @@ export default function App() {
         isBot: r.isBot,
         isHost: Boolean(r.isHost),
         passiveMode: Boolean(r.passiveMode),
+        distanceDeltaMeters: Math.round(r.z - playerStateRef.current.z),
       });
     }
 
@@ -1073,12 +1074,6 @@ export default function App() {
         preferredRole,
       }
     );
-  }, []);
-
-  const handleTeleportToPack = useCallback(() => {
-    if (settingsRef.current.gameMode === 'cops_robbers_pvp') return;
-    soundRef.current?.unlock();
-    mpRef.current?.sendTeleportToPack();
   }, []);
 
   const handleCycleSpectator = useCallback((dir: -1 | 1) => {
@@ -1570,7 +1565,6 @@ export default function App() {
     cycleDensity,
     cycleWeather,
     handleCycleSpectator,
-    handleTeleportToPack,
     resetRunState,
     startSoloGame,
     toggleCameraMode,
@@ -3211,7 +3205,6 @@ export default function App() {
           onToggleSiren={toggleSiren}
           onToggleInteriorNeon={toggleInteriorNeon}
           onToggleDrivetrain={toggleDrivetrain}
-          onTeleportToPack={handleTeleportToPack}
           onTriggerEmp={triggerCopEmp}
           onTriggerPitRam={triggerCopPitRam}
           onTriggerJammer={triggerRobberJammer}

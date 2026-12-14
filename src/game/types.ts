@@ -1059,6 +1059,7 @@ export interface LeaderboardEntry {
   passiveMode: boolean;
   bustedOut?: boolean;
   inLobby?: boolean;
+  distanceDeltaMeters?: number;
 }
 
 export interface HudSnapshot {
