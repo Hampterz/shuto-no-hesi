@@ -19,6 +19,8 @@ interface TitleScreenProps {
   connectedCount: number;
   publicOrigin?: string;
   tunnelStarting?: boolean;
+  isMobile?: boolean;
+  isCompactLandscape?: boolean;
   onStartOnlineTunnel?: () => void;
   onOpenCreateLobby: () => void;
   onOpenJoinLobby: () => void;
@@ -36,6 +38,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   bestScore,
   wsConnected,
   connectedCount,
+  isMobile = false,
+  isCompactLandscape = false,
   onOpenCreateLobby,
   onOpenJoinLobby,
   onOpenSoloSetup,
@@ -62,42 +66,62 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   };
 
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-start p-4 sm:p-7 md:p-10 pointer-events-none">
+    <div
+      className={`absolute inset-0 z-30 flex ${
+        isMobile
+          ? 'items-start sm:items-center justify-center sm:justify-start overflow-y-auto p-3 sm:p-5 pointer-events-auto'
+          : 'items-center justify-start p-4 sm:p-7 md:p-10 pointer-events-none'
+      }`}
+      data-mobile-mode={isMobile ? 'true' : 'false'}
+    >
       {/* Subtle left-side scrim so live 3D Shuto highway & customized car shine on the right */}
       <div
-        className="absolute inset-0 pointer-events-none"
+        className="fixed inset-0 pointer-events-none"
         style={{
-          background:
-            'linear-gradient(90deg, rgba(6,10,20,0.88) 0%, rgba(6,10,20,0.52) 42%, rgba(6,10,20,0.08) 76%, rgba(6,10,20,0.0) 100%)',
+          background: isMobile
+            ? 'linear-gradient(180deg, rgba(6,10,20,0.82) 0%, rgba(6,10,20,0.58) 55%, rgba(6,10,20,0.86) 100%)'
+            : 'linear-gradient(90deg, rgba(6,10,20,0.88) 0%, rgba(6,10,20,0.52) 42%, rgba(6,10,20,0.08) 76%, rgba(6,10,20,0.0) 100%)',
         }}
       />
 
-      <div className="relative z-10 w-full max-w-[420px] pointer-events-auto flex flex-col gap-3.5">
+      <div
+        className={`relative z-10 w-full ${
+          isMobile ? 'max-w-[440px] my-auto' : 'max-w-[420px]'
+        } pointer-events-auto flex flex-col ${isCompactLandscape ? 'gap-2' : 'gap-3.5'}`}
+      >
         {/* Arcade Title Lockup */}
         <div>
-          <div className="inline-flex items-center gap-2 px-2.5 py-1 bg-[#0a0f1c]/90 border border-[#2c3b5c] mb-2">
+          <div className="inline-flex items-center gap-2 px-2.5 py-1 bg-[#0a0f1c]/90 border border-[#2c3b5c] mb-1.5">
             <Wifi
               className={`w-3.5 h-3.5 ${wsConnected ? 'text-emerald-400' : 'text-cyan-400'}`}
             />
             <span className="font-pixel text-[7.5px] tracking-widest text-cyan-300">
               {inActiveLobby && wsConnected
                 ? `LOBBY ${roomCode} · ${connectedCount} CONNECTED`
-                : 'SHUTO EXPRESSWAY // ONLINE & LAN EDITION'}
+                : isMobile
+                  ? 'SHUTO EXPRESSWAY · MOBILE'
+                  : 'SHUTO EXPRESSWAY // ONLINE & LAN EDITION'}
             </span>
           </div>
 
           <h1
-            className="font-pixel text-[26px] sm:text-[32px] leading-[1.12] tracking-wider text-white"
+            className={`font-pixel ${
+              isCompactLandscape ? 'text-[20px]' : 'text-[26px] sm:text-[32px]'
+            } leading-[1.12] tracking-wider text-white`}
             style={{
               textShadow: '0 4px 0 #1e3a8a, 0 0 24px rgba(56,189,248,0.45)',
             }}
           >
             SHUTO
-            <span className="block text-[#38bdf8]">NO HESI</span>
+            <span className={isCompactLandscape ? 'ml-2 text-[#38bdf8]' : 'block text-[#38bdf8]'}>
+              NO HESI
+            </span>
           </h1>
-          <p className="font-retro text-[17px] text-slate-300 mt-1 tracking-wide">
-            MIDNIGHT TOKYO TRAFFIC WEAVING · JCT FORKS · ESCALATING POLICE HEAT
-          </p>
+          {!isCompactLandscape && (
+            <p className="font-retro text-[16px] sm:text-[17px] text-slate-300 mt-1 tracking-wide">
+              MIDNIGHT TOKYO TRAFFIC WEAVING · JCT FORKS · ESCALATING POLICE HEAT
+            </p>
+          )}
         </div>
 
         {/* Driver Profile & Current Build Card */}
@@ -315,27 +339,41 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
         </div>
 
-        {/* Crisp Keybind Legend */}
-        <div className="pixel-panel px-3 py-2 bg-[#0a0f1c]/82 font-retro text-[13.5px] text-slate-300 flex flex-wrap gap-x-3 gap-y-0.5">
-          <span>
-            <strong className="text-cyan-300">WASD</strong> DRIVE
-          </span>
-          <span>
-            <strong className="text-rose-300">SPACE</strong> HANDBRAKE
-          </span>
-          <span>
-            <strong className="text-amber-300">SHIFT</strong> NOS
-          </span>
-          <span>
-            <strong className="text-emerald-300">C</strong> COCKPIT
-          </span>
-          <span>
-            <strong className="text-sky-300">F</strong> BEAMS
-          </span>
-          <span>
-            <strong className="text-purple-300">E / R</strong> COP EMP &amp; RAM
-          </span>
-        </div>
+        {/* Crisp Control Legend (adapts for Mobile Touch vs Desktop Keyboard!) */}
+        {isMobile ? (
+          <div className="pixel-panel px-3 py-2 bg-[#0a0f1c]/88 font-retro text-[14px] text-slate-200 flex flex-wrap gap-x-3 gap-y-0.5">
+            <span>
+              <strong className="text-cyan-300">LEFT PAD</strong> SLIDE TO STEER
+            </span>
+            <span>
+              <strong className="text-emerald-300">GAS</strong> HOLD TO DRIVE
+            </span>
+            <span>
+              <strong className="text-amber-300">NOS / DRIFT</strong> RIGHT THUMB
+            </span>
+          </div>
+        ) : (
+          <div className="pixel-panel px-3 py-2 bg-[#0a0f1c]/82 font-retro text-[13.5px] text-slate-300 flex flex-wrap gap-x-3 gap-y-0.5">
+            <span>
+              <strong className="text-cyan-300">HOLD W</strong> DRIVE
+            </span>
+            <span>
+              <strong className="text-cyan-300">A / D</strong> STEER
+            </span>
+            <span>
+              <strong className="text-rose-300">SPACE</strong> HANDBRAKE
+            </span>
+            <span>
+              <strong className="text-amber-300">SHIFT</strong> NOS
+            </span>
+            <span>
+              <strong className="text-emerald-300">C</strong> COCKPIT
+            </span>
+            <span>
+              <strong className="text-sky-300">F</strong> BEAMS
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

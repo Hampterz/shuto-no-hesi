@@ -6,6 +6,8 @@ import {
   NPC_DIMENSIONS,
   NpcVehicle,
   PlayerCarModel,
+  SmokeCloudZone,
+  SpikeStripHazard,
   laneToX,
   xToLane,
 } from './types';
@@ -32,6 +34,18 @@ export const COP_EMP_DISABLE_SEC = 4.5;
 export const COP_PIT_RAM_COOLDOWN_SEC = 11;
 export const COP_PIT_RAM_DURATION_SEC = 2.0;
 export const COP_PIT_RAM_SPEED_BONUS_KMH = 44;
+
+// Balanced Robber Counter-Abilities (tactical escape tools on fair cooldowns — never invincible!)
+export const ROBBER_JAMMER_DURATION_SEC = 5.0;
+export const ROBBER_JAMMER_COOLDOWN_SEC = 24.0;
+export const ROBBER_SMOKE_DURATION_SEC = 3.5;
+export const ROBBER_SMOKE_COOLDOWN_SEC = 22.0;
+export const ROBBER_SMOKE_CLOUD_TTL_SEC = 4.6;
+export const ROBBER_SMOKE_BLIND_SEC = 2.2;
+
+// 4-5★ Police Spike Strips (single-lane, always dodgeable, temporary run-flat puncture)
+export const SPIKE_STRIP_PUNCTURE_SEC = 5.0;
+export const SPIKE_STRIP_HP_DAMAGE = 14;
 
 export interface AiCopDifficultyProfile {
   id: AiCopDifficulty;
@@ -231,6 +245,8 @@ export function stepDynamicHeatState(params: {
   robberSpeedKmh: number;
   recentlyRammed: boolean;
   difficulty: AiCopDifficulty;
+  jammed?: boolean;
+  instantHeatBoost?: number;
 }): DynamicHeatState {
   const safeBase = Math.max(1, Math.min(6, Math.round(params.baseCopCount)));
   const diff = AI_COP_DIFFICULTY_PROFILES[params.difficulty] ?? AI_COP_DIFFICULTY_PROFILES.street;
@@ -258,12 +274,22 @@ export function stepDynamicHeatState(params: {
   let meter = Math.max(0, Math.min(100, params.heatMeter));
   let isCooling = false;
 
+  if ((params.instantHeatBoost ?? 0) > 0) {
+    meter = Math.min(100, meter + (params.instantHeatBoost ?? 0));
+  }
+
   if (params.recentlyRammed) {
     meter = Math.min(100, meter + 7.5);
   }
 
-  const activelyChased = params.closestCopDist < 58 || params.inHeliBeam;
-  if (activelyChased) {
+  const activelyChased = !params.jammed && (params.closestCopDist < 58 || params.inHeliBeam);
+  if (params.jammed) {
+    // Radar Jammer suppresses active heat buildup briefly & nudges slight cooling if far
+    if (params.closestCopDist > 42) {
+      isCooling = meter > 0.5;
+      meter = Math.max(0, meter - 2.4 * dt);
+    }
+  } else if (activelyChased) {
     let gainPerSec = params.closestCopDist < 16 ? 4.0 : params.closestCopDist < 34 ? 3.0 : 1.9;
     if (params.inHeliBeam) gainPerSec += 2.6;
     if (params.robberSpeedKmh > 215) gainPerSec += 0.7;
@@ -353,6 +379,7 @@ export function stepHelicopterPursuit(params: {
   difficulty: AiCopDifficulty;
   leftEdgeX?: number;
   rightEdgeX?: number;
+  jammed?: boolean;
 }): HelicopterPursuitState {
   if (!params.active) {
     return {
@@ -384,20 +411,24 @@ export function stepHelicopterPursuit(params: {
   const leadTargetZ = params.targetZ + 1.5;
   const zGap = leadTargetZ - heliZ;
   // Chopper accelerates up to its physical airspeed ceiling — cannot match 300+ km/h NOS bursts!
-  const desiredSpeed = Math.max(
-    140,
-    Math.min(maxAirspeedKmh, params.targetSpeedKmh + Math.max(-45, Math.min(48, zGap * 1.2)))
-  );
+  const desiredSpeed = params.jammed
+    ? Math.max(140, Math.min(maxAirspeedKmh * 0.78, params.targetSpeedKmh - 28))
+    : Math.max(
+        140,
+        Math.min(maxAirspeedKmh, params.targetSpeedKmh + Math.max(-45, Math.min(48, zGap * 1.2)))
+      );
   heliSpeedKmh += (desiredSpeed - heliSpeedKmh) * Math.min(1, dt * 1.85);
   heliZ += (heliSpeedKmh / 3.6) * dt;
 
   const leftEdge = params.leftEdgeX ?? -8.5;
   const rightEdge = params.rightEdgeX ?? 8.5;
-  const searchDrift = Math.sin(sweepPhase) * 2.1;
+  const jamDrift = params.jammed ? (params.targetX >= 0 ? -5.8 : 5.8) : 0;
+  const searchDrift = Math.sin(sweepPhase) * 2.1 + jamDrift;
   const desiredX = Math.max(leftEdge + 1.0, Math.min(rightEdge - 1.0, params.targetX + searchDrift));
   heliX += (desiredX - heliX) * Math.min(1, dt * 2.1);
 
-  const inBeam = Math.abs(params.targetX - heliX) < 3.4 && Math.abs(params.targetZ - heliZ) < 7.2;
+  const inBeam =
+    !params.jammed && Math.abs(params.targetX - heliX) < 3.4 && Math.abs(params.targetZ - heliZ) < 7.2;
 
   return {
     active: true,
@@ -604,6 +635,8 @@ export function computeAiCopPursuitCommand(params: {
   mapId: MapId;
   heatSpeedBonusKmh?: number;
   pitRamActive?: boolean;
+  targetJammed?: boolean;
+  inSmokeBlind?: boolean;
 }): AiCopPursuitCommand {
   const { cop, target, copIndex, totalCops, diff, npcs, mapId } = params;
   const heatBonus = params.heatSpeedBonusKmh ?? 0;
@@ -760,14 +793,108 @@ export function computeAiCopPursuitCommand(params: {
     desiredTargetX = laneToX(chosenLane);
   }
 
+  let finalTargetX = desiredTargetX;
+  let finalSpeedKmh = desiredSpeedKmh;
+
+  // Radar Jammer disrupts AI cop lateral lock & softens closing speed (fair counterplay, not instant escape!)
+  if (params.targetJammed) {
+    const jamOffset = Math.sin(cop.z * 0.045 + copIndex * 2.1) * 2.4;
+    finalTargetX = Math.max(
+      roadBounds.leftEdgeX + 1.1,
+      Math.min(roadBounds.rightEdgeX - 1.1, desiredTargetX + jamOffset)
+    );
+    finalSpeedKmh = Math.max(92, finalSpeedKmh - 14);
+  }
+
+  // Driving into a Robber's Smoke Screen blinds & slows pursuing cops briefly!
+  if (params.inSmokeBlind) {
+    const blindDrift = (copIndex % 2 === 0 ? 1 : -1) * 2.6;
+    finalTargetX = Math.max(
+      roadBounds.leftEdgeX + 1.1,
+      Math.min(roadBounds.rightEdgeX - 1.1, finalTargetX + blindDrift)
+    );
+    finalSpeedKmh = Math.max(82, finalSpeedKmh - 26);
+  }
+
   return {
-    desiredSpeedKmh,
+    desiredSpeedKmh: finalSpeedKmh,
     targetLane: Math.max(safeMinLane, Math.min(safeMaxLane, chosenLane)),
-    targetX: desiredTargetX,
+    targetX: finalTargetX,
     tactic,
     blockedAhead,
     shouldRepositionBehind: false,
     nextRearZ: cop.z,
   };
 }
+
+/**
+ * Builds a single-lane dodgeable 4-5★ Police Spike Strip hazard strictly leaving at least one open lane!
+ */
+export function buildSpikeStripHazard(params: {
+  spawnZ: number;
+  mapId: MapId;
+  nextId: () => number;
+  blockedLanes?: number[];
+  seed?: number;
+}): SpikeStripHazard | null {
+  const [minLane, maxLane] = getSafeLaneRangeAtZ(params.spawnZ, 30, params.mapId);
+  const blocked = new Set(params.blockedLanes ?? []);
+  const openLanes: number[] = [];
+  for (let l = minLane; l <= maxLane; l++) {
+    if (!blocked.has(l)) openLanes.push(l);
+  }
+  // Never deploy a spike strip if it would seal off the final remaining escape lane!
+  if (openLanes.length < 2) return null;
+
+  const seedVal = Math.abs(Math.floor(params.seed ?? params.spawnZ * 0.17));
+  const chosenLane = openLanes[seedVal % openLanes.length];
+  return {
+    id: params.nextId(),
+    lane: chosenLane,
+    x: laneToX(chosenLane),
+    z: params.spawnZ,
+    triggered: false,
+  };
+}
+
+/**
+ * Swept-Z collision check against active single-lane Police Spike Strips.
+ */
+export function checkSpikeStripHit(
+  prevZ: number,
+  nextZ: number,
+  x: number,
+  strips: SpikeStripHazard[]
+): SpikeStripHazard | null {
+  if (nextZ <= prevZ) return null;
+  for (let i = 0; i < strips.length; i++) {
+    const s = strips[i];
+    if (s.triggered) continue;
+    if (prevZ - 1.5 <= s.z && nextZ + 1.5 >= s.z && Math.abs(x - s.x) < 1.95) {
+      s.triggered = true;
+      return s;
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns true if a pursuing Cop at (x, z) has driven into an active Robber Smoke Screen cloud.
+ */
+export function isPointInSmokeClouds(
+  x: number,
+  z: number,
+  selfId: string,
+  clouds: SmokeCloudZone[]
+): boolean {
+  for (let i = 0; i < clouds.length; i++) {
+    const c = clouds[i];
+    if (c.ttl <= 0 || c.ownerId === selfId) continue;
+    if (Math.abs(x - c.x) <= 2.95 && Math.abs(z - c.z) <= 5.8) {
+      return true;
+    }
+  }
+  return false;
+}
+
 

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeStaticGroupMeshes } from './meshOptimizer';
 import {
   getBoxTruckRearTexture,
   getBoxTruckSideTexture,
@@ -193,6 +194,102 @@ const SHARED_MATERIALS = new Set<THREE.Material>([
   taxiSignMat,
 ]);
 
+function isSharedMaterial(m: THREE.Material): boolean {
+  if (SHARED_MATERIALS.has(m)) return true;
+  for (const wm of wheelFaceMats.values()) {
+    if (wm === m) return true;
+  }
+  for (const gm of groundGlowCache.values()) {
+    if (gm === m) return true;
+  }
+  return false;
+}
+
+/**
+ * Safely toggles translucent passive-mode ghosting on a player/rival rig WITHOUT ever mutating
+ * module-level SHARED_MATERIALS (such as tireMat, glassMat, darkTrimMat, chromeMat, wheelFaceMats).
+ * Any mesh referencing a shared material gets a lazy per-rig cloned ghost material swapped in
+ * during ghost mode and cleanly restored + disposed on disable/cleanup.
+ */
+function createSafePassiveGhostController(
+  roots: THREE.Object3D[],
+  excludedMats: Set<THREE.Material>
+): {
+  setPassiveGhost: (enabled: boolean) => void;
+  applyToDynamicRoot: (root: THREE.Object3D) => void;
+  disposeGhostMaterials: () => void;
+} {
+  let ghostActive = false;
+  const swappedMeshes = new Map<
+    THREE.Mesh,
+    { original: THREE.Material | THREE.Material[]; ghost: THREE.Material | THREE.Material[] }
+  >();
+  const clonedGhostMats: THREE.Material[] = [];
+
+  const buildGhostMaterial = (orig: THREE.Material): THREE.Material => {
+    if (excludedMats.has(orig)) return orig;
+    const cloned = orig.clone();
+    cloned.transparent = true;
+    cloned.opacity = 0.42;
+    cloned.needsUpdate = true;
+    clonedGhostMats.push(cloned);
+    return cloned;
+  };
+
+  const applyToRoot = (root: THREE.Object3D, enabled: boolean) => {
+    root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || !obj.material) return;
+      if (enabled) {
+        let entry = swappedMeshes.get(obj);
+        if (!entry) {
+          const orig = obj.material;
+          if (Array.isArray(orig)) {
+            const ghostArr = orig.map((m) => (m ? buildGhostMaterial(m) : m));
+            entry = { original: orig, ghost: ghostArr };
+          } else {
+            entry = { original: orig, ghost: buildGhostMaterial(orig) };
+          }
+          swappedMeshes.set(obj, entry);
+        }
+        obj.material = entry.ghost;
+      } else {
+        const entry = swappedMeshes.get(obj);
+        if (entry) {
+          obj.material = entry.original;
+        }
+      }
+    });
+  };
+
+  const setPassiveGhost = (enabled: boolean) => {
+    if (enabled === ghostActive) return;
+    ghostActive = enabled;
+    for (let i = 0; i < roots.length; i++) {
+      applyToRoot(roots[i], enabled);
+    }
+  };
+
+  const applyToDynamicRoot = (root: THREE.Object3D) => {
+    if (ghostActive) {
+      applyToRoot(root, true);
+    }
+  };
+
+  const disposeGhostMaterials = () => {
+    // Restore originals first so disposeVehicleRig sees the true ownership of each material
+    for (const [mesh, entry] of swappedMeshes.entries()) {
+      mesh.material = entry.original;
+    }
+    swappedMeshes.clear();
+    for (let i = 0; i < clonedGhostMats.length; i++) {
+      clonedGhostMats[i].dispose();
+    }
+    clonedGhostMats.length = 0;
+  };
+
+  return { setPassiveGhost, applyToDynamicRoot, disposeGhostMaterials };
+}
+
 export function disposeVehicleRig(rig: VehicleRig): void {
   rig.markDisposed?.();
   rig.group.traverse((obj) => {
@@ -202,12 +299,7 @@ export function disposeVehicleRig(rig: VehicleRig): void {
       }
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const m of mats) {
-        if (
-          m &&
-          !SHARED_MATERIALS.has(m) &&
-          !Array.from(wheelFaceMats.values()).includes(m as THREE.MeshStandardMaterial) &&
-          !Array.from(groundGlowCache.values()).includes(m as THREE.MeshBasicMaterial)
-        ) {
+        if (m && !isSharedMaterial(m)) {
           m.dispose();
         }
       }
@@ -988,32 +1080,11 @@ export function buildJdmPlayerCar(
     }
 
     let isDisposed = false;
-    let ghostActive = false;
-    const applyGhostToGroup = (root: THREE.Object3D, enabled: boolean) => {
-      root.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          for (const m of mats) {
-            if (m && m !== tailFlameMat && m !== midFlameMat && m !== coreFlameMat) {
-              if (m.userData._origTransparent === undefined) {
-                m.userData._origTransparent = m.transparent;
-                m.userData._origOpacity = m.opacity;
-              }
-              m.transparent = enabled ? true : Boolean(m.userData._origTransparent);
-              m.opacity = enabled ? 0.42 : (m.userData._origOpacity ?? 1.0);
-              m.needsUpdate = true;
-            }
-          }
-        }
-      });
-    };
-
-    const setPassiveGhost = (enabled: boolean) => {
-      if (enabled === ghostActive) return;
-      ghostActive = enabled;
-      applyGhostToGroup(bodyGroup, enabled);
-      applyGhostToGroup(chassisGroup, enabled);
-    };
+    const ghostCtrl = createSafePassiveGhostController(
+      [bodyGroup, chassisGroup],
+      new Set<THREE.Material>([tailFlameMat, midFlameMat, coreFlameMat])
+    );
+    const setPassiveGhost = ghostCtrl.setPassiveGhost;
 
     const glbRig: VehicleRig = {
       group,
@@ -1044,6 +1115,7 @@ export function buildJdmPlayerCar(
       cockpitEyeOffset: new THREE.Vector3(-0.34, 0.94, -0.18),
       markDisposed: () => {
         isDisposed = true;
+        ghostCtrl.disposeGhostMaterials();
       },
     };
 
@@ -1074,10 +1146,8 @@ export function buildJdmPlayerCar(
       glbRig.cockpitEyeOffset = inst.driverEyeLocalPos;
       glbRig.setCockpitWindshieldMode = inst.setCockpitWindshieldMode;
 
-      if (ghostActive) {
-        applyGhostToGroup(inst.bodyPartsGroup, true);
-        applyGhostToGroup(inst.wheelContainerGroup, true);
-      }
+      ghostCtrl.applyToDynamicRoot(inst.bodyPartsGroup);
+      ghostCtrl.applyToDynamicRoot(inst.wheelContainerGroup);
     };
 
     // Fast synchronous path once template is cached
@@ -1771,27 +1841,10 @@ export function buildJdmPlayerCar(
     underglowMat = addFullCarUnderglow(chassisGroup, bodyGroup, W, L, glowHex, isCop);
   }
 
-  let ghostActive = false;
-  const setPassiveGhost = (enabled: boolean) => {
-    if (enabled === ghostActive) return;
-    ghostActive = enabled;
-    bodyGroup.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if (m && m !== tailFlameMat && m !== midFlameMat && m !== coreFlameMat) {
-            if (m.userData._origTransparent === undefined) {
-              m.userData._origTransparent = m.transparent;
-              m.userData._origOpacity = m.opacity;
-            }
-            m.transparent = enabled ? true : Boolean(m.userData._origTransparent);
-            m.opacity = enabled ? 0.42 : (m.userData._origOpacity ?? 1.0);
-            m.needsUpdate = true;
-          }
-        }
-      }
-    });
-  };
+  const ghostCtrl = createSafePassiveGhostController(
+    [bodyGroup],
+    new Set<THREE.Material>([tailFlameMat, midFlameMat, coreFlameMat])
+  );
 
   return {
     group,
@@ -1809,7 +1862,10 @@ export function buildJdmPlayerCar(
     fogLightMat: playerFogMat,
     underglowMat,
     role,
-    setPassiveGhost,
+    setPassiveGhost: ghostCtrl.setPassiveGhost,
+    markDisposed: () => {
+      ghostCtrl.disposeGhostMaterials();
+    },
     wheelSpinPivots: wheelHandles.spinPivots,
     frontWheelSteerPivots: wheelHandles.frontSteerPivots,
     wheelRadius: 0.32,
@@ -2496,6 +2552,18 @@ export function buildProceduralNpcVehicle(spec: ProceduralVehicleSpec): VehicleR
     addFourWheels(chassisGroup, W * 0.46, -L * 0.30, L * 0.30, wheelY, wheelScale, wheelStyle);
     addGroundGlow(chassisGroup, W * 1.08, L);
   }
+
+  // Zero-visual-loss draw-call merge: combine static sub-meshes per material inside detailGroup,
+  // bodyGroup (keeping detailGroup separate for LOD visibility), and chassisGroup (merging 4 static wheels -> 2 draw calls!)
+  mergeStaticGroupMeshes(detailGroup, { protectedGeometries: SHARED_GEOMETRIES });
+  mergeStaticGroupMeshes(bodyGroup, {
+    skipObjects: new Set<THREE.Object3D>([detailGroup]),
+    protectedGeometries: SHARED_GEOMETRIES,
+  });
+  mergeStaticGroupMeshes(chassisGroup, {
+    skipObjects: new Set<THREE.Object3D>([bodyGroup]),
+    protectedGeometries: SHARED_GEOMETRIES,
+  });
 
   return {
     group,

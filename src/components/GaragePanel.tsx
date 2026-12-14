@@ -21,7 +21,6 @@ import {
   GLB_MODEL_SPECS,
   GlbLoadStateSnapshot,
   getGlbModelLoadStatus,
-  preloadAllPopularGlbModels,
   preloadGlbCarModel,
   resolveGlbKeyForCar,
   subscribeGlbModelLoadStatus,
@@ -236,10 +235,6 @@ export const GaragePanel: React.FC<GaragePanelProps> = ({
       ? getGlbModelLoadStatus(activeGlbKey)
       : { key: 'ferrari_f40', status: 'ready', errorMessage: null }
   );
-
-  useEffect(() => {
-    preloadAllPopularGlbModels();
-  }, []);
 
   useEffect(() => {
     if (!activeGlbKey) {
@@ -530,23 +525,23 @@ export const GaragePanel: React.FC<GaragePanelProps> = ({
         </aside>
       )}
 
-      {/* Left-Docked Garage & Tuning Panel */}
+      {/* Left-Docked Garage & Tuning Panel (bottom 64% sheet on mobile portrait so 3D car stays visible above) */}
       <div
-        className="absolute inset-y-0 left-0 z-40 w-full max-w-[442px] p-2.5 sm:p-3.5 flex flex-col pointer-events-auto"
+        className="absolute inset-x-0 bottom-0 top-[30vh] sm:top-0 sm:inset-y-0 sm:left-0 sm:right-auto z-40 w-full sm:w-[390px] md:w-[442px] p-2 sm:p-3.5 flex flex-col pointer-events-auto"
         data-testid="garage-panel"
       >
         <div className="pixel-panel flex-1 flex flex-col overflow-hidden bg-[#0a0f1c]/95">
           {/* Header */}
-          <div className="px-4 py-3 border-b-2 border-[#1f2c46] bg-[#0d1426] flex items-center justify-between gap-2">
+          <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-b-2 border-[#1f2c46] bg-[#0d1426] flex items-center justify-between gap-2">
             <div>
               <div className="flex items-center gap-1.5">
                 <Sparkles className="w-4 h-4 text-[#38bdf8]" />
-                <h2 className="font-pixel text-[10.5px] text-white tracking-wider">
+                <h2 className="font-pixel text-[10px] sm:text-[10.5px] text-white tracking-wider">
                   UNDERGROUND TUNER BAY
                 </h2>
               </div>
-              <p className="font-retro text-[14.5px] text-cyan-300 mt-0.5 leading-none">
-                {activePreset.name} · HOVER ANY OPTION 1S FOR DETAILS
+              <p className="font-retro text-[13.5px] sm:text-[14.5px] text-cyan-300 mt-0.5 leading-none">
+                {activePreset.name}
               </p>
             </div>
             <div className="flex items-center gap-1.5">
@@ -1346,6 +1341,84 @@ export const GaragePanel: React.FC<GaragePanelProps> = ({
                     </div>
                   </SettingTooltip>
                 </div>
+
+                <SettingTooltip text="Shows or hides the transparent first-person windshield blind-spot heads-up display.">
+                  <div className="bg-[#0d1424] border border-[#22304c] p-3 space-y-2">
+                    <div>
+                      <span className="block font-pixel text-[8px] text-emerald-300">
+                        WINDSHIELD BLIND-SPOT HUD
+                      </span>
+                      <span className="font-retro text-[13.5px] text-slate-400">
+                        First-person transparent windshield turn-safety display
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="garage-windshield-hud-on"
+                        onClick={() => onGraphicsChange({ windshieldHud: true })}
+                        className={`py-2 border-2 font-pixel text-[7px] ${
+                          graphics.windshieldHud !== false
+                            ? 'border-emerald-400 bg-[#102e24] text-emerald-200'
+                            : 'border-[#24324d] bg-[#090e1a] text-slate-300'
+                        }`}
+                      >
+                        HUD ON
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="garage-windshield-hud-off"
+                        onClick={() => onGraphicsChange({ windshieldHud: false })}
+                        className={`py-2 border-2 font-pixel text-[7px] ${
+                          graphics.windshieldHud === false
+                            ? 'border-slate-400 bg-[#1b2333] text-white'
+                            : 'border-[#24324d] bg-[#090e1a] text-slate-300'
+                        }`}
+                      >
+                        HUD OFF
+                      </button>
+                    </div>
+                  </div>
+                </SettingTooltip>
+
+                <SettingTooltip text="Turns exterior rain streaks and tire rain spray on or off for your screen only (works for every player in any party). Rain is always disabled in first person.">
+                  <div className="bg-[#0d1424] border border-[#22304c] p-3 space-y-2">
+                    <div>
+                      <span className="block font-pixel text-[8px] text-cyan-300">
+                        RAIN EFFECTS (YOUR PC)
+                      </span>
+                      <span className="font-retro text-[13.5px] text-slate-400">
+                        Toggle exterior rain on or off anytime · works for all party members
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="garage-rain-on"
+                        onClick={() => onGraphicsChange({ rainEffects: true })}
+                        className={`py-2 border-2 font-pixel text-[7px] ${
+                          graphics.rainEffects !== false
+                            ? 'border-cyan-400 bg-[#0e263b] text-cyan-100'
+                            : 'border-[#24324d] bg-[#090e1a] text-slate-300'
+                        }`}
+                      >
+                        RAIN ON
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="garage-rain-off"
+                        onClick={() => onGraphicsChange({ rainEffects: false })}
+                        className={`py-2 border-2 font-pixel text-[7px] ${
+                          graphics.rainEffects === false
+                            ? 'border-slate-400 bg-[#1b2333] text-white'
+                            : 'border-[#24324d] bg-[#090e1a] text-slate-300'
+                        }`}
+                      >
+                        RAIN OFF
+                      </button>
+                    </div>
+                  </div>
+                </SettingTooltip>
 
                 <SettingTooltip text="Caps or unlocks your rendering frame rate from 30 up to 165 FPS without affecting driving speed.">
                   <div className="bg-[#0d1424] border border-[#22304c] p-3 space-y-2">

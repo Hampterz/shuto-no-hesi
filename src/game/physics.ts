@@ -46,15 +46,15 @@ export const PHYSICS_CONSTANTS = {
   START_SPEED_KMH: 182,
   MIN_CRUISE_KMH: 95,
   BASE_TOP_SPEED_KMH: 264,
-  BOOST_TOP_SPEED_KMH: 316,
+  BOOST_TOP_SPEED_KMH: 302,
   DRAFT_SPEED_BONUS_KMH: 14,
-  BOOST_ACCEL_BONUS: 46,
+  BOOST_ACCEL_BONUS: 32,
   BRAKE_DECEL: 118,
   COAST_DECEL: 14,
   STEER_MAX_VX: 14.8,
   STEER_RESPONSE: 12.8,
-  NOS_DRAIN_PER_SEC: 26,
-  NOS_PASSIVE_REGEN: 1.8,
+  NOS_DRAIN_PER_SEC: 33,
+  NOS_PASSIVE_REGEN: 1.35,
   MIN_NOS_TO_ACTIVATE: 8,
   FLOW_MIN_SPEED_KMH: 170,
   FLOW_TIER_1_SEC: 8,
@@ -115,6 +115,12 @@ export function createInitialPlayerState(): PlayerPhysicsState {
     pitRamTimer: 0,
     empCooldown: 0,
     pitRamCooldown: 0,
+    jammerTimer: 0,
+    jammerCooldown: 0,
+    smokeTimer: 0,
+    smokeCooldown: 0,
+    punctureTimer: 0,
+    smokeBlindTimer: 0,
     distanceKm: 0,
     topSpeedKmh: PHYSICS_CONSTANTS.START_SPEED_KMH,
   };
@@ -132,7 +138,7 @@ export function computeFlowTier(cleanStreakSec: number): {
       tier: 3,
       progress: 1,
       maxNos: 150,
-      nosRegenPerSec: 6.2,
+      nosRegenPerSec: 4.8,
       topSpeedBonusKmh: 20,
     };
   }
@@ -143,7 +149,7 @@ export function computeFlowTier(cleanStreakSec: number): {
         (cleanStreakSec - PHYSICS_CONSTANTS.FLOW_TIER_2_SEC) /
         (PHYSICS_CONSTANTS.FLOW_TIER_3_SEC - PHYSICS_CONSTANTS.FLOW_TIER_2_SEC),
       maxNos: 130,
-      nosRegenPerSec: 4.6,
+      nosRegenPerSec: 3.5,
       topSpeedBonusKmh: 10,
     };
   }
@@ -154,7 +160,7 @@ export function computeFlowTier(cleanStreakSec: number): {
         (cleanStreakSec - PHYSICS_CONSTANTS.FLOW_TIER_1_SEC) /
         (PHYSICS_CONSTANTS.FLOW_TIER_2_SEC - PHYSICS_CONSTANTS.FLOW_TIER_1_SEC),
       maxNos: 115,
-      nosRegenPerSec: 3.4,
+      nosRegenPerSec: 2.6,
       topSpeedBonusKmh: 5,
     };
   }
@@ -250,6 +256,12 @@ export function stepPlayerPhysics(
   state.pitRamTimer = Math.max(0, (state.pitRamTimer ?? 0) - clampedDt);
   state.empCooldown = Math.max(0, (state.empCooldown ?? 0) - clampedDt);
   state.pitRamCooldown = Math.max(0, (state.pitRamCooldown ?? 0) - clampedDt);
+  state.jammerTimer = Math.max(0, (state.jammerTimer ?? 0) - clampedDt);
+  state.jammerCooldown = Math.max(0, (state.jammerCooldown ?? 0) - clampedDt);
+  state.smokeTimer = Math.max(0, (state.smokeTimer ?? 0) - clampedDt);
+  state.smokeCooldown = Math.max(0, (state.smokeCooldown ?? 0) - clampedDt);
+  state.punctureTimer = Math.max(0, (state.punctureTimer ?? 0) - clampedDt);
+  state.smokeBlindTimer = Math.max(0, (state.smokeBlindTimer ?? 0) - clampedDt);
   state.highBeamsOn = Boolean(input.highBeams);
 
   // Starting-line 3-2-1-GO hold OR C&R PvP Player Cop staging hold — rev engine at launch line!
@@ -309,14 +321,21 @@ export function stepPlayerPhysics(
     oncomingEnabled &&
     state.x < preRoadBounds.leftEdgeX + 0.22 &&
     state.x > ONCOMING_MEDIAN_OUTER_X - 0.16;
-  const nosLocked = Boolean(state.nosOverheated) || (state.empDisabledTimer ?? 0) > 0 || startingOnMedian;
+  const nosLocked =
+    Boolean(state.nosOverheated) ||
+    (state.empDisabledTimer ?? 0) > 0 ||
+    (state.punctureTimer ?? 0) > 0 ||
+    startingOnMedian;
   const wantsBoost = input.boost && !input.brake && !handbrake && !nosLocked;
   if (wantsBoost && (state.isBoosting ? state.nos > 0.5 : state.nos >= PHYSICS_CONSTANTS.MIN_NOS_TO_ACTIVATE)) {
     state.isBoosting = true;
-    state.nos = Math.max(0, state.nos - PHYSICS_CONSTANTS.NOS_DRAIN_PER_SEC * clampedDt);
+    state.nos = Math.max(
+      0,
+      state.nos - PHYSICS_CONSTANTS.NOS_DRAIN_PER_SEC * perf.nosDrainMult * clampedDt
+    );
   } else {
     state.isBoosting = false;
-    const slipstreamNosMult = 1 + (state.slipstreamCharge ?? 0) * 1.55;
+    const slipstreamNosMult = 1 + (state.slipstreamCharge ?? 0) * 1.1;
     state.nos = Math.min(
       state.maxNos,
       state.nos + flowInfo.nosRegenPerSec * perf.nosGainMult * copNosBonusMult * slipstreamNosMult * clampedDt
@@ -326,8 +345,8 @@ export function stepPlayerPhysics(
   // Engine Temperature & Overheat Lockout (pushing NOS/redline heats up -> >=120°C locks NOS until <95°C!)
   const curTemp = state.engineTemp ?? 86;
   const rpmHeat = state.rpm > 7.8 ? (state.rpm - 7.8) * 3.0 : 0;
-  const boostHeat = state.isBoosting ? 11.2 : 0;
-  const coolingRate = input.brake || !input.throttle ? 8.8 : state.isBoosting ? 1.2 : 5.4;
+  const boostHeat = state.isBoosting ? 12.0 * perf.nosHeatMult : 0;
+  const coolingRate = input.brake || !input.throttle ? 8.8 : state.isBoosting ? 1.0 : 5.2;
   const nextTemp = Math.max(78, Math.min(130, curTemp + (boostHeat + rpmHeat - coolingRate) * clampedDt));
   state.engineTemp = nextTemp;
   if (nextTemp >= 120) {
@@ -368,12 +387,26 @@ export function stepPlayerPhysics(
     ? PHYSICS_CONSTANTS.DRAFT_SPEED_BONUS_KMH * (0.5 + (state.slipstreamCharge ?? 0.5) * 0.75)
     : 0;
   const pitRamBonus = (state.pitRamTimer ?? 0) > 0 ? 22 : 0;
-  const flowSpeedBonus = state.isBoosting ? flowInfo.topSpeedBonusKmh : flowInfo.topSpeedBonusKmh * 0.45;
+  const flowSpeedBonus = state.isBoosting ? flowInfo.topSpeedBonusKmh * 0.55 : flowInfo.topSpeedBonusKmh * 0.4;
   const baseCap = state.isBoosting ? perf.boostTopSpeedKmh : perf.effectiveTopSpeedKmh;
-  const topSpeed = Math.min(
-    368,
-    baseCap + draftBonus + flowSpeedBonus + tierSpeedMod + copSpeedBonus + pitRamBonus
+  const puncturePenalty = (state.punctureTimer ?? 0) > 0 ? -48 : 0;
+  const smokePenalty = (state.smokeBlindTimer ?? 0) > 0 ? -20 : 0;
+  const topSpeed = Math.max(
+    130,
+    Math.min(
+      344,
+      baseCap + draftBonus + flowSpeedBonus + tierSpeedMod + copSpeedBonus + pitRamBonus + puncturePenalty + smokePenalty
+    )
   );
+  if ((state.punctureTimer ?? 0) > 0) {
+    state.tireSlip = Math.max(state.tireSlip, 0.58);
+    state.scrapeSparks = Math.max(state.scrapeSparks, 0.45);
+    if (state.speedKmh > topSpeed + 2) {
+      state.speedKmh = Math.max(topSpeed, state.speedKmh - 56 * clampedDt);
+    }
+  } else if ((state.smokeBlindTimer ?? 0) > 0 && state.speedKmh > topSpeed + 2) {
+    state.speedKmh = Math.max(topSpeed, state.speedKmh - 36 * clampedDt);
+  }
 
   state.isBraking = input.brake || handbrake;
   state.isHandbraking = handbrake;
@@ -381,7 +414,11 @@ export function stepPlayerPhysics(
   // Handbrake + Hard-Brake & Low-Grip Tire Slip / Oversteer Loss-of-Grip Physics!
   // Short handbrake pulls whip the car smoothly into tight diagonal gaps; holding Space too hard/long
   // overheats & breaks rear traction (`rearGripLoss`), inducing wild fishtail slide & reduced control!
-  const rawSteer = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  const digitalSteer = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  const rawSteer =
+    typeof input.steerAxis === 'number' && Number.isFinite(input.steerAxis) && Math.abs(input.steerAxis) > 0.001
+      ? Math.max(-1, Math.min(1, input.steerAxis))
+      : digitalSteer;
   const highSpeedFactor = Math.max(0, Math.min(1, (state.speedKmh - 110) / 155));
 
   if (handbrake && state.speedKmh > 68) {
@@ -423,6 +460,8 @@ export function stepPlayerPhysics(
   // Slip & rear grip loss scrub speed and make braking less linear
   const slipBrakePenalty = 1 - state.tireSlip * 0.24;
 
+  const minSpeedFloor = autoCruise ? 48 : 0;
+
   if (input.brake || handbrake) {
     const baseDecel = input.brake && handbrake
       ? PHYSICS_CONSTANTS.BRAKE_DECEL * 1.18
@@ -434,11 +473,13 @@ export function stepPlayerPhysics(
       perf.brakeMult *
       slipBrakePenalty *
       (physicsTier === 'realistic' ? 0.92 : 1.0);
-    state.speedKmh = Math.max(48, state.speedKmh - brakePower * clampedDt);
+    state.speedKmh = Math.max(minSpeedFloor, state.speedKmh - brakePower * clampedDt);
   } else if (input.throttle || state.isBoosting) {
     const slideDrag = state.rearGripLoss * 26;
+    // Snappy 1st-gear low-end launch torque so accelerating from 0 MPH feels immediate & responsive
+    const launchBoost = state.speedKmh < 85 ? 1.38 : 1.0;
     const accel =
-      (gearSpec.accel +
+      (gearSpec.accel * launchBoost +
         (state.isBoosting ? PHYSICS_CONSTANTS.BOOST_ACCEL_BONUS : 0) +
         (state.isDrafting ? 12 : 0) +
         state.flowTier * 3) *
@@ -447,7 +488,7 @@ export function stepPlayerPhysics(
       (1 - state.rearGripLoss * 0.38);
     const headroom = Math.max(0.15, (topSpeed - state.speedKmh) / topSpeed);
     state.speedKmh = Math.max(
-      48,
+      minSpeedFloor,
       Math.min(topSpeed, state.speedKmh + (accel * (0.45 + headroom) - slideDrag) * clampedDt)
     );
   } else if (autoCruise) {
@@ -458,10 +499,12 @@ export function stepPlayerPhysics(
       state.speedKmh = Math.max(cruiseTarget, state.speedKmh - (PHYSICS_CONSTANTS.COAST_DECEL + state.rearGripLoss * 28) * clampedDt);
     }
   } else {
-    state.speedKmh = Math.max(
-      PHYSICS_CONSTANTS.MIN_CRUISE_KMH,
-      state.speedKmh - (PHYSICS_CONSTANTS.COAST_DECEL + state.rearGripLoss * 24) * clampedDt
-    );
+    // Manual throttle mode: releasing W smoothly coasts via engine braking + aero drag down to 0 MPH
+    const coastRate =
+      (state.speedKmh > 120 ? PHYSICS_CONSTANTS.COAST_DECEL * 1.15 : PHYSICS_CONSTANTS.COAST_DECEL + 8) +
+      state.rearGripLoss * 24;
+    const nextSpeed = Math.max(0, state.speedKmh - coastRate * clampedDt);
+    state.speedKmh = nextSpeed < 0.35 ? 0 : nextSpeed;
   }
 
   // Diagonal Heading Steering Dynamics — smoothly turns the car's nose into the weave direction!
@@ -471,24 +514,30 @@ export function stepPlayerPhysics(
   const steerLerp = 1 - Math.exp(-PHYSICS_CONSTANTS.STEER_RESPONSE * steerRespMult * clampedDt);
   state.steerInput += (rawSteer - state.steerInput) * steerLerp;
 
+  // Taper steering angle & lateral movement cleanly to 0 at standstill so a stopped car never slides sideways
+  const speedSteerScale = autoCruise ? 1.0 : Math.min(1, state.speedKmh / 10);
+
   // Target diagonal heading angle in radians (~14.5° normal, up to ~28° in controlled handbrake drift)
   const handbrakeAngleBoost = handbrake ? 1.38 : 1.0 + state.rearGripLoss * 0.22;
-  const maxHeadingRad = 0.255 * Math.max(0.82, Math.min(1.18, perf.handlingMult)) * handbrakeAngleBoost;
+  const maxHeadingRad =
+    0.255 * Math.max(0.82, Math.min(1.18, perf.handlingMult)) * handbrakeAngleBoost * speedSteerScale;
   // Zero right-bias: when driving straight (steerInput === 0 & vx === 0), slideDir is strictly 0!
   const slideDir = Math.sign(state.steerInput || state.vx || 0);
   const slipOvershoot =
     state.tireSlip > 0.14 && slideDir !== 0
-      ? slideDir * (state.tireSlip * 0.11 + state.rearGripLoss * 0.16)
+      ? slideDir * (state.tireSlip * 0.11 + state.rearGripLoss * 0.16) * speedSteerScale
       : 0;
   const targetHeading = state.steerInput * maxHeadingRad + slipOvershoot;
   const headingLerp = 1 - Math.exp(-(9.5 + perf.gripLevel * 4.2) * (1 - state.rearGripLoss * 0.42) * clampedDt);
   state.headingAngle += (targetHeading - state.headingAngle) * headingLerp;
-  if (rawSteer === 0 && Math.abs(state.headingAngle) < 0.0018 && state.rearGripLoss < 0.05) {
+  if ((rawSteer === 0 || speedSteerScale === 0) && Math.abs(state.headingAngle) < 0.0018 && state.rearGripLoss < 0.05) {
     state.headingAngle = 0;
   }
 
   // Lateral velocity driven cleanly by forward speed * sin(headingAngle) blended with crisp arcade agility
-  const forwardMps = Math.max(22, state.speedKmh * HIGHWAY_CONFIG.KMH_TO_MPS);
+  const forwardMps = autoCruise
+    ? Math.max(22, state.speedKmh * HIGHWAY_CONFIG.KMH_TO_MPS)
+    : state.speedKmh * HIGHWAY_CONFIG.KMH_TO_MPS;
   const diagonalVx = Math.sin(state.headingAngle) * Math.min(68, forwardMps * 0.92);
   const maxVx =
     PHYSICS_CONSTANTS.STEER_MAX_VX *
@@ -555,7 +604,7 @@ export function stepPlayerPhysics(
 
   if (onMedianNow) {
     state.isBoosting = false;
-    state.speedKmh = Math.max(48, state.speedKmh - 148 * clampedDt);
+    state.speedKmh = Math.max(minSpeedFloor, state.speedKmh - 148 * clampedDt);
     if (state.speedKmh > 96) {
       state.speedKmh += (86 - state.speedKmh) * (1 - Math.exp(-3.4 * clampedDt));
     }
@@ -587,7 +636,7 @@ export function stepPlayerPhysics(
     if (state.vx < -1.5) {
       hitGuardrail = true;
       state.scrapeSparks = 1;
-      state.speedKmh = Math.max(90, state.speedKmh - 8);
+      state.speedKmh = Math.max(autoCruise ? 90 : 0, state.speedKmh - 8);
       state.cleanStreakSec = Math.max(0, state.cleanStreakSec - 4);
     }
     state.vx = Math.max(0, state.vx * -0.25);
@@ -597,7 +646,7 @@ export function stepPlayerPhysics(
     if (state.vx > 1.5) {
       hitGuardrail = true;
       state.scrapeSparks = 1;
-      state.speedKmh = Math.max(90, state.speedKmh - 8);
+      state.speedKmh = Math.max(autoCruise ? 90 : 0, state.speedKmh - 8);
       state.cleanStreakSec = Math.max(0, state.cleanStreakSec - 4);
     }
     state.vx = Math.min(0, state.vx * -0.25);
@@ -617,7 +666,7 @@ export function stepPlayerPhysics(
     state.x = hazClamp.x;
     state.vx = hazClamp.vx;
     state.headingAngle *= 0.25;
-    state.speedKmh = Math.max(76, state.speedKmh - 13);
+    state.speedKmh = Math.max(autoCruise ? 76 : 0, state.speedKmh - 13);
     state.scrapeSparks = Math.max(state.scrapeSparks, 0.95);
     hitGuardrail = true;
     state.cleanStreakSec = Math.max(0, state.cleanStreakSec - 5);
@@ -853,23 +902,34 @@ export function isImmovableHeavyVehicle(type: NpcVehicle['type']): boolean {
   );
 }
 
+export const THIRD_PERSON_MAX_LOOK_YAW = Math.PI; // ±180° max rear look (no continuous 360° spin)
+export const FIRST_PERSON_MAX_LOOK_YAW = Math.PI * 0.44; // ~±79° side-window glance only
+
 /**
- * Continuous 360-degree first-person cockpit head-turn helper (Q = left, E = right).
- * Smoothly returns to the nearest 2*PI forward angle when neither key is held.
+ * Mode-bounded Q/E camera look-around helper (Q = -1 look left, E = +1 look right).
+ * - Third-person: clamps strictly at ±180° (stops looking straight back, never loops 360°).
+ * - First-person: clamps strictly at ~±80° (left/right side-window glance only).
+ * Smoothly returns to 0° forward when neither key is held.
  */
 export function stepCockpitLookAngle(
   currentYaw: number,
   lookDir: -1 | 0 | 1,
-  dt: number
+  dt: number,
+  maxYawRad: number = THIRD_PERSON_MAX_LOOK_YAW
 ): number {
   const clampedDt = Math.max(0, Math.min(0.1, dt));
+  const limit = Math.max(0.1, Math.min(Math.PI, Math.abs(maxYawRad)));
+  const boundedCurrent = Math.max(-limit, Math.min(limit, currentYaw));
+
   if (lookDir !== 0) {
-    return currentYaw - lookDir * 2.75 * clampedDt;
+    // Scale angular speed slightly so 1st-person side glance feels snappy while 3rd-person 180° sweep stays fluid
+    const turnSpeed = limit <= Math.PI * 0.6 ? 4.4 : 3.25;
+    const next = boundedCurrent - lookDir * turnSpeed * clampedDt;
+    return Math.max(-limit, Math.min(limit, next));
   }
-  const twoPi = Math.PI * 2;
-  const nearestCenter = Math.round(currentYaw / twoPi) * twoPi;
-  const next = currentYaw + (nearestCenter - currentYaw) * (1 - Math.exp(-8.5 * clampedDt));
-  return Math.abs(next - nearestCenter) < 0.002 ? nearestCenter : next;
+
+  const next = boundedCurrent * Math.exp(-8.5 * clampedDt);
+  return Math.abs(next) < 0.002 ? 0 : next;
 }
 
 export function getRotatedNpcExtents(
@@ -1515,7 +1575,8 @@ export function resolveRivalTrafficAvoidance(
   dt: number,
   mapId: MapId = 'shuto_c1',
   oncomingEnabled: boolean = false,
-  hazardOpts?: RoadHazardOptions
+  hazardOpts?: RoadHazardOptions,
+  otherRivals: Array<{ x: number; z: number }> = []
 ): void {
   const clampedDt = Math.min(Math.max(dt, 0), 0.05);
   const road = getRoadBoundsAtZ(rival.smoothZ, mapId, hazardOpts);
@@ -1536,8 +1597,8 @@ export function resolveRivalTrafficAvoidance(
     const halfW = PLAYER_DIMENSIONS.width * 0.5 + npcExt.halfW;
     const dz = npc.z - rival.smoothZ;
 
-    if (dz > -halfL - 1.5 && dz < 42 + halfL) {
-      if (Math.abs(npc.x - (desiredBaseX + rival.avoidOffsetX)) < halfW + 0.55) {
+    if (dz > -halfL - 1.5 && dz < 36 + halfL) {
+      if (Math.abs(npc.x - (desiredBaseX + rival.avoidOffsetX)) < halfW + 0.5) {
         if (dz < closestDz) {
           closestDz = dz;
           blockingNpc = npc;
@@ -1548,9 +1609,15 @@ export function resolveRivalTrafficAvoidance(
 
   let desiredAvoidX = 0;
   if (blockingNpc) {
+    // Only consider immediate adjacent lanes (±1 lane from current X) so rivals never warp across multiple lanes!
+    const curLaneApprox = Math.round((rival.smoothX + 7.2) / HIGHWAY_CONFIG.LANE_WIDTH);
     let bestLaneX = desiredBaseX;
     let bestScore = -Infinity;
-    for (let lane = road.activeMinLane; lane <= road.activeMaxLane; lane++) {
+    for (
+      let lane = Math.max(road.activeMinLane, curLaneApprox - 1);
+      lane <= Math.min(road.activeMaxLane, curLaneApprox + 1);
+      lane++
+    ) {
       const lx = laneToX(lane);
       let blocked = false;
       for (let i = 0; i < npcs.length; i++) {
@@ -1560,6 +1627,18 @@ export function resolveRivalTrafficAvoidance(
         const dz = Math.abs(n.z - rival.smoothZ);
         if (dz < PLAYER_DIMENSIONS.length * 0.5 + nExt.halfL + 14) {
           if (Math.abs(n.x - lx) < PLAYER_DIMENSIONS.width * 0.5 + nExt.halfW + 0.45) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      if (!blocked) {
+        for (let rIdx = 0; rIdx < otherRivals.length; rIdx++) {
+          const other = otherRivals[rIdx];
+          if (
+            Math.abs(other.z - rival.smoothZ) < PLAYER_DIMENSIONS.length + 10 &&
+            Math.abs(other.x - lx) < PLAYER_DIMENSIONS.width + 0.65
+          ) {
             blocked = true;
             break;
           }
@@ -1577,9 +1656,14 @@ export function resolveRivalTrafficAvoidance(
   }
 
   const prevX = rival.smoothX;
-  rival.avoidOffsetX += (desiredAvoidX - rival.avoidOffsetX) * (1 - Math.exp(-7.5 * clampedDt));
+  // Cap lateral steering velocity so client smoothing NEVER looks like instant teleporting across lanes
+  const maxLatStep = 5.8 * clampedDt;
+  const avoidDelta = desiredAvoidX - rival.avoidOffsetX;
+  rival.avoidOffsetX += Math.sign(avoidDelta) * Math.min(Math.abs(avoidDelta), maxLatStep);
+
   const targetCombinedX = Math.max(minX, Math.min(maxX, desiredBaseX + rival.avoidOffsetX));
-  rival.smoothX += (targetCombinedX - rival.smoothX) * (1 - Math.exp(-9.5 * clampedDt));
+  const rawStepX = (targetCombinedX - rival.smoothX) * (1 - Math.exp(-6.5 * clampedDt));
+  rival.smoothX += Math.sign(rawStepX) * Math.min(Math.abs(rawStepX), maxLatStep);
 
   for (let pass = 0; pass < 3; pass++) {
     for (let i = 0; i < npcs.length; i++) {
@@ -1639,8 +1723,8 @@ export function resolveRivalTrafficAvoidance(
     rival.smoothX = rClamp.x;
   }
   const latVel = clampedDt > 0.001 ? (rival.smoothX - prevX) / clampedDt : 0;
-  const avoidYaw = Math.max(-0.18, Math.min(0.18, -latVel * 0.016));
-  rival.smoothYaw += (avoidYaw - rival.smoothYaw) * (1 - Math.exp(-10 * clampedDt));
+  const avoidYaw = Math.max(-0.14, Math.min(0.14, -latVel * 0.018));
+  rival.smoothYaw += (avoidYaw - rival.smoothYaw) * (1 - Math.exp(-8.5 * clampedDt));
 }
 
 export function applyCollisionImpact(

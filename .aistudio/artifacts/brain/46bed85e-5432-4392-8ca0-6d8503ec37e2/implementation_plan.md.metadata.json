@@ -1,0 +1,6 @@
+{
+  "summary":  "Implementation plan for diegetic first-person cockpit instrumentation: removing the 2D bottom-right speedometer and 2D radar in cockpit view, projecting a transparent rear-biased car-silhouette blind-spot HUD onto the lower windshield with swept-turn and rear-corner-clip kinematic prediction, and mounting a compact 3D proximity radar screen on the left side of the dashboard.",
+  "updatedAt":  "2026-12-13T22:45:08.985351229Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

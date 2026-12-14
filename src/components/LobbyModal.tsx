@@ -6,6 +6,7 @@ import {
   Crown,
   Flame,
   Globe,
+  Heart,
   Info,
   Link2,
   Lock,
@@ -18,6 +19,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { clampMaxHearts, isHeartsEligibleMode } from '../game/modes';
 import {
   AiCopDifficulty,
   AiCopHeatMode,
@@ -717,7 +719,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                 <div className="bg-[#0e1525] border border-[#24324d] p-3">
                   <div className="flex items-center justify-between mb-2">
                     <span className="font-pixel text-[8px] text-[#fde047] tracking-widest">
-                      GAME MODE (7 MODES · 2x COPS &amp; ROBBERS)
+                      GAME MODE (8 MODES · CROWN TAG &amp; 2x COPS)
                     </span>
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
@@ -958,7 +960,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
                   <div>
                     <div className="font-retro text-[12px] text-slate-400 mb-1">TRAFFIC DENSITY</div>
-                    <div className="grid grid-cols-5 gap-1">
+                    <div className="grid grid-cols-3 sm:grid-cols-5 gap-1">
                       {DENSITY_OPTIONS.map((opt) => (
                         <SettingTooltip key={opt.id} text={opt.tip}>
                           <button
@@ -966,7 +968,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                             disabled={!canEdit}
                             onMouseEnter={() => setHoverTip(`DENSITY (${opt.label}): ${opt.tip}`)}
                             onClick={() => applyPatch({ density: opt.id })}
-                            className={`w-full py-1.5 border font-pixel text-[5.5px] ${
+                            className={`w-full py-2 sm:py-1.5 border font-pixel text-[6px] sm:text-[5.5px] ${
                               settings.density === opt.id
                                 ? 'border-[#f97316] bg-[#331a0d] text-[#fde047]'
                                 : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
@@ -981,7 +983,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
 
                   <div>
                     <div className="font-retro text-[12px] text-slate-400 mb-1">NPC TRAFFIC SPEED</div>
-                    <div className="grid grid-cols-4 gap-1">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
                       {TRAFFIC_SPEED_OPTIONS.map((opt) => (
                         <SettingTooltip key={opt.id} text={opt.tip}>
                           <button
@@ -1074,12 +1076,12 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Road Separators / JCT Fork Splits & Construction Roadwork Toggles */}
+                  {/* Road Separators / JCT Fork Splits, Interactive Branching & Construction Roadwork Toggles */}
                   <div>
                     <div className="font-retro text-[12px] text-cyan-300 mb-1">
-                      ROAD SEPARATORS, JCT SPLITS &amp; ROADWORK BLOCKS
+                      ROAD SEPARATORS, JCT BRANCHING &amp; ROADWORK
                     </div>
-                    <div className="grid grid-cols-2 gap-1">
+                    <div className="grid grid-cols-3 gap-1">
                       <SettingTooltip text="Toggles 2-lane JCT highway fork splits and concrete center road separators ON or OFF across all maps.">
                         <button
                           type="button"
@@ -1099,8 +1101,40 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                               : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
                           } disabled:cursor-not-allowed`}
                         >
-                          <span>JCT SPLITS</span>
+                          <span>SPLITS</span>
                           <span>{settings.roadSplitsEnabled !== false ? 'ON' : 'OFF'}</span>
+                        </button>
+                      </SettingTooltip>
+                      <SettingTooltip text="Interactive JCT Fork Branching: choosing Left vs Right at highway splits routes you live into a different Tokyo district mid-run!">
+                        <button
+                          type="button"
+                          disabled={!canEdit || settings.roadSplitsEnabled === false}
+                          data-testid="toggle-jct-branching"
+                          onMouseEnter={() =>
+                            setHoverTip(
+                              'JCT BRANCHING: Choosing Left or Right at JCT highway forks actually switches you into a new district mid-run!'
+                            )
+                          }
+                          onClick={() =>
+                            applyPatch({
+                              jctBranchingEnabled: settings.jctBranchingEnabled === false,
+                            })
+                          }
+                          className={`w-full py-1.5 px-1.5 border font-pixel text-[5.5px] flex items-center justify-between ${
+                            settings.roadSplitsEnabled !== false &&
+                            settings.jctBranchingEnabled !== false
+                              ? 'border-cyan-400 bg-[#0d2740] text-cyan-200'
+                              : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                          } disabled:cursor-not-allowed disabled:opacity-50`}
+                        >
+                          <span>BRANCH</span>
+                          <span>
+                            {settings.roadSplitsEnabled === false
+                              ? 'OFF'
+                              : settings.jctBranchingEnabled !== false
+                                ? 'ON'
+                                : 'OFF'}
+                          </span>
                         </button>
                       </SettingTooltip>
                       <SettingTooltip text="Toggles highway construction roadwork zones (closed outer lane with cones, striped barricades & amber arrow trailers) ON or OFF.">
@@ -1124,7 +1158,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                               : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
                           } disabled:cursor-not-allowed`}
                         >
-                          <span>ROADWORK</span>
+                          <span>WORK</span>
                           <span>{settings.constructionZonesEnabled !== false ? 'ON' : 'OFF'}</span>
                         </button>
                       </SettingTooltip>
@@ -1252,6 +1286,100 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                         </SettingTooltip>
                       );
                     })}
+                  </div>
+
+                  {/* Hearts Modifier — Strictly Normal Runs ONLY */}
+                  <div
+                    className="pt-2 border-t border-[#1e2c47]"
+                    data-testid="hearts-modifier-panel"
+                  >
+                    {isHeartsEligibleMode(settings.gameMode) ? (
+                      <div className="flex items-center justify-between gap-2">
+                        <SettingTooltip text="Normal-run survival modifier: lose 1 heart on solid car or pillar crashes (light paint scrapes keep your heart). Run ends at 0 hearts.">
+                          <button
+                            type="button"
+                            disabled={!canEdit}
+                            data-testid="toggle-hearts-enabled"
+                            onMouseEnter={() =>
+                              setHoverTip(
+                                'HEARTS MODIFIER (NORMAL RUNS): Enable crash hearts! Hit cars/pillars to lose a heart; 0 hearts ends the run.'
+                              )
+                            }
+                            onClick={() =>
+                              applyPatch({ heartsEnabled: !Boolean(settings.heartsEnabled) })
+                            }
+                            className={`px-2 py-1.5 border font-pixel text-[5.5px] flex items-center gap-1.5 ${
+                              settings.heartsEnabled
+                                ? 'border-rose-400 bg-[#30101c] text-rose-200'
+                                : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                            } disabled:cursor-not-allowed`}
+                          >
+                            <Heart
+                              className={`w-3 h-3 ${
+                                settings.heartsEnabled ? 'text-rose-400 fill-rose-500' : 'text-slate-500'
+                              }`}
+                            />
+                            <span>HEARTS: {settings.heartsEnabled ? 'ON' : 'OFF'}</span>
+                          </button>
+                        </SettingTooltip>
+
+                        {settings.heartsEnabled ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={!canEdit || clampMaxHearts(settings.maxHearts) <= 1}
+                              data-testid="hearts-count-minus"
+                              onClick={() =>
+                                applyPatch({
+                                  maxHearts: clampMaxHearts(clampMaxHearts(settings.maxHearts) - 1),
+                                })
+                              }
+                              className="w-6 h-6 border border-[#2d4066] bg-[#090e1a] hover:border-rose-400 text-rose-200 font-pixel text-[8px] disabled:opacity-40"
+                              aria-label="Decrease hearts count"
+                            >
+                              -
+                            </button>
+                            <span
+                              className="px-2 py-1 border border-rose-500/60 bg-[#1a0b12] font-pixel text-[6.5px] text-rose-200 tabular-nums"
+                              data-testid="hearts-count-value"
+                            >
+                              {clampMaxHearts(settings.maxHearts)} ♥
+                            </span>
+                            <button
+                              type="button"
+                              disabled={!canEdit || clampMaxHearts(settings.maxHearts) >= 10}
+                              data-testid="hearts-count-plus"
+                              onClick={() =>
+                                applyPatch({
+                                  maxHearts: clampMaxHearts(clampMaxHearts(settings.maxHearts) + 1),
+                                })
+                              }
+                              className="w-6 h-6 border border-[#2d4066] bg-[#090e1a] hover:border-rose-400 text-rose-200 font-pixel text-[8px] disabled:opacity-40"
+                              aria-label="Increase hearts count"
+                            >
+                              +
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="font-retro text-[12px] text-slate-400">
+                            CRASH LIVES (1–10 HEARTS)
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <div
+                        className="flex items-center justify-between text-slate-500 px-1 py-0.5"
+                        data-testid="hearts-disabled-notice"
+                      >
+                        <span className="font-pixel text-[5.5px] flex items-center gap-1">
+                          <Heart className="w-2.5 h-2.5 text-slate-600" />
+                          HEARTS MODIFIER
+                        </span>
+                        <span className="font-retro text-[12px] text-slate-500">
+                          NORMAL RUNS ONLY
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1579,7 +1707,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-3 gap-2 font-retro text-[14px] text-slate-200 bg-[#080d18] border border-[#223454] p-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-retro text-[14px] text-slate-200 bg-[#080d18] border border-[#223454] p-2">
                         <div>
                           MAP:{' '}
                           <strong className="text-white">

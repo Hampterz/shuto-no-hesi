@@ -29,7 +29,8 @@ export type GameMode =
   | 'cruise'
   | 'cops_robbers'
   | 'cops_robbers_pvp'
-  | 'crew_mode';
+  | 'crew_mode'
+  | 'crown_tag';
 
 export type MapId =
   | 'shuto_c1'
@@ -148,6 +149,8 @@ export interface GraphicsSettings {
   particles: 'low' | 'medium' | 'high';
   boostVfx: 'subtle' | 'arcade' | 'overdrive';
   maxFps: number;
+  windshieldHud: boolean;
+  rainEffects: boolean;
 }
 
 export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
@@ -157,6 +160,8 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
   particles: 'high',
   boostVfx: 'arcade',
   maxFps: 165,
+  windshieldHud: true,
+  rainEffects: true,
 };
 
 export type PvpCaughtMode = 'turn_cop' | 'spectate';
@@ -184,7 +189,10 @@ export interface RoomSettings {
   antiCheeseShoulder: boolean;
   oncomingTraffic: boolean;
   roadSplitsEnabled?: boolean;
+  jctBranchingEnabled?: boolean;
   constructionZonesEnabled?: boolean;
+  heartsEnabled?: boolean;
+  maxHearts?: number; // 1..10 hearts on normal runs only
   pvpCaughtMode?: PvpCaughtMode;
   aiCopHeatMode?: AiCopHeatMode;
   trafficSeed: number;
@@ -211,7 +219,10 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   antiCheeseShoulder: true,
   oncomingTraffic: false,
   roadSplitsEnabled: true,
+  jctBranchingEnabled: true,
   constructionZonesEnabled: true,
+  heartsEnabled: false,
+  maxHearts: 3,
   pvpCaughtMode: 'turn_cop',
   aiCopHeatMode: 'escalating',
   trafficSeed: 1337,
@@ -283,6 +294,14 @@ export const GAME_MODES: Record<GameMode, GameModeMeta> = {
     summary: 'Shared team score — one crash wipes the entire crew multiplier!',
     accent: '#c084fc',
   },
+  crown_tag: {
+    id: 'crown_tag',
+    label: 'Crown Tag',
+    shortLabel: 'CROWN TAG',
+    durationSec: 300,
+    summary: 'Hold the Golden Crown at speed for points — close pass or bump the holder to steal it!',
+    accent: '#facc15',
+  },
 };
 
 export const GAME_MODE_ORDER: GameMode[] = [
@@ -293,6 +312,7 @@ export const GAME_MODE_ORDER: GameMode[] = [
   'cops_robbers',
   'cops_robbers_pvp',
   'crew_mode',
+  'crown_tag',
 ];
 
 export interface MapMeta {
@@ -741,6 +761,7 @@ export interface PlayerInput {
   brake: boolean;
   left: boolean;
   right: boolean;
+  steerAxis?: number; // optional continuous -1..1 steering (e.g. mobile touch steering pad)
   boost: boolean;
   handbrake?: boolean;
   highBeams?: boolean;
@@ -800,6 +821,12 @@ export interface PlayerPhysicsState {
   pitRamTimer: number; // seconds Cop Pit Ram Burst is active
   empCooldown: number; // seconds until Cop EMP is ready
   pitRamCooldown: number; // seconds until Cop Pit Ram Burst is ready
+  jammerTimer: number; // seconds Robber Radar Jammer is active
+  jammerCooldown: number; // seconds until Robber Radar Jammer is ready
+  smokeTimer: number; // seconds Robber Smoke Screen emitter is active
+  smokeCooldown: number; // seconds until Robber Smoke Screen is ready
+  punctureTimer: number; // seconds tires are punctured after hitting a 4-5★ Spike Strip
+  smokeBlindTimer: number; // seconds a Cop is blinded/slowed inside Robber smoke
   distanceKm: number;
   topSpeedKmh: number;
 }
@@ -946,7 +973,35 @@ export interface RemoteRacerState {
   empActive?: boolean;
   pitRamActive?: boolean;
   empDisabledTimer?: number;
+  jammerActive?: boolean;
+  smokeActive?: boolean;
+  hasCrown?: boolean;
   lastUpdated: number;
+}
+
+export interface SpikeStripHazard {
+  id: number;
+  lane: number;
+  x: number;
+  z: number;
+  triggered: boolean;
+}
+
+export interface SmokeCloudZone {
+  id: number;
+  ownerId: string;
+  x: number;
+  z: number;
+  ttl: number;
+}
+
+export interface CrownTagState {
+  holderId: string;
+  holderName: string;
+  tagCooldownSec: number;
+  selfHoldSeconds?: number;
+  stealsCount?: number;
+  steals?: number;
 }
 
 export interface CopsRobbersState {
@@ -971,6 +1026,12 @@ export interface CopsRobbersState {
   pitRamCooldown?: number;
   pitRamActive?: boolean;
   empDisabledTimer?: number;
+  jammerCooldown?: number;
+  jammerActive?: boolean;
+  smokeCooldown?: number;
+  smokeActive?: boolean;
+  punctureTimer?: number;
+  smokeBlindTimer?: number;
   isSpectating?: boolean;
   spectatingId?: string | null;
   spectatingName?: string | null;
@@ -1015,6 +1076,18 @@ export interface HudSnapshot {
   empCooldown: number;
   pitRamCooldown: number;
   pitRamActive: boolean;
+  jammerCooldown: number;
+  jammerActive: boolean;
+  smokeCooldown: number;
+  smokeActive: boolean;
+  punctureTimer: number;
+  smokeBlindTimer: number;
+  heartsActive?: boolean;
+  heartsRemaining?: number;
+  maxHearts?: number;
+  activeMapId?: MapId;
+  forkBranchPrompt?: { leftLabel: string; rightLabel: string; activeSide?: 'left' | 'right' } | null;
+  crownTag?: CrownTagState;
   hazardsOn: boolean;
   highBeamsOn: boolean;
   sirenOn: boolean;
@@ -1096,7 +1169,9 @@ export interface RunSummary {
   gameMode: GameMode;
   bustsCount?: number;
   evasionsCount?: number;
-  outcome?: 'complete' | 'busted' | 'cops_win' | 'robbers_win';
+  crownHoldSec?: number;
+  crownSteals?: number;
+  outcome?: 'complete' | 'busted' | 'cops_win' | 'robbers_win' | 'wrecked';
   bustedByName?: string;
 }
 

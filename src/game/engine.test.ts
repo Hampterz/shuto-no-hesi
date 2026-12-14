@@ -5,10 +5,16 @@ import {
   GLB_MODEL_SPECS,
   bakeStaticSkinnedMeshes,
   computeNormalizedCarAnchor,
+  evictUnusedGlbTemplates,
+  getCachedGlbTemplateCount,
   resolveGlbKeyForCar,
+  setProtectedGlbKeys,
   validateGlbBuffer,
 } from './glbCarLoader';
+import { evaluateMobileDevice } from '../utils/mobileDetect';
 import {
+  FIRST_PERSON_MAX_LOOK_YAW,
+  THIRD_PERSON_MAX_LOOK_YAW,
   applyCollisionImpact,
   computeFlowTier,
   createInitialPlayerState,
@@ -23,6 +29,13 @@ import {
   stepPlayerPhysics,
   updateProximityMultiplier,
 } from './physics';
+import { computeAdjacentLaneSafety } from './blindSpotRadar';
+import { UNIFIED_MIRROR_SLICES, createMirroredSlicePlaneGeo } from './cockpitFactory';
+import {
+  StreetRivalAgent,
+  resolveBotVsBotCollisions,
+  stepStreetRivalBot,
+} from './rivalAI';
 import {
   ONCOMING_MEDIAN_CENTER_X,
   clampCarOutsideRoadHazards,
@@ -38,14 +51,34 @@ import {
   COP_BOT_MODELS,
   PVP_COP_HEADSTART_SEC,
   REAR_COP_FORMATION,
+  ROBBER_JAMMER_COOLDOWN_SEC,
+  ROBBER_JAMMER_DURATION_SEC,
+  ROBBER_SMOKE_COOLDOWN_SEC,
+  SPIKE_STRIP_PUNCTURE_SEC,
   buildRoadblockNpcs,
+  buildSpikeStripHazard,
+  checkSpikeStripHit,
   computeAiCopPursuitCommand,
   computeCopRamHpDamage,
   computeEscalatingHeatLevel,
+  isPointInSmokeClouds,
   stepDynamicHeatState,
   stepHelicopterPursuit,
   stepRobberPursuitHp,
 } from './pursuit';
+import {
+  CROWN_TAG_COOLDOWN_SEC,
+  HEART_DAMAGE_COOLDOWN_SEC,
+  applyHeartDamage,
+  checkTollBarrierCross,
+  clampMaxHearts,
+  computeCrownHoldPointsPerSec,
+  evaluateCrownSteal,
+  getJctForkBranches,
+  getTollGateBarriersAtZ,
+  isHeartsEligibleMode,
+  resolveJctForkBranch,
+} from './modes';
 import { SCORING_CONSTANTS, createInitialScoringState, evaluateTrafficScoring } from './scoring';
 import { computeCarPerformance, createDefaultTuning } from './tuning';
 import {
@@ -59,6 +92,7 @@ import {
   stepTrafficAI,
 } from './trafficAI';
 import {
+  DEFAULT_GRAPHICS_SETTINGS,
   HIGHWAY_CONFIG,
   MAP_ORDER,
   NPC_DIMENSIONS,
@@ -75,7 +109,10 @@ import {
   laneToX,
   roadElevationAtZ,
 } from './types';
+import { freezeStaticSubtree, mergeStaticGroupMeshes } from './meshOptimizer';
+import { SoundEngine } from './soundEngine';
 import { generateProceduralVehicleSpec } from './vehicleGenerator';
+import { buildJdmPlayerCar, buildProceduralNpcVehicle, disposeVehicleRig } from './vehicleFactory';
 
 function makeSeededRand(seed = 1337) {
   let s = seed >>> 0;
@@ -2323,16 +2360,43 @@ test('Ramp Up scales cop units strictly by stars (1-5), nerfed cop speed is outr
   assert.equal(phantomCheck.hp, 100);
   assert.equal(phantomCheck.isBeingBusted, false);
 
-  // 360-degree Q/E cockpit look sweeps past 180° (PI) smoothly and centers to nearest 2*PI
-  let yaw = 0;
-  for (let i = 0; i < 30; i++) {
-    yaw = stepCockpitLookAngle(yaw, -1, 0.05); // holding Q for 1.5s -> > 4.1 rad (> 235 deg)
+  // 3rd-person Q/E look caps strictly at ±180° (Math.PI) — never spins 360° — and returns smoothly to 0 on release
+  let thirdYaw = 0;
+  for (let i = 0; i < 60; i++) {
+    thirdYaw = stepCockpitLookAngle(thirdYaw, -1, 0.05, THIRD_PERSON_MAX_LOOK_YAW);
   }
-  assert.ok(yaw > Math.PI, `Holding Q for 1.5s must rotate past 180 degrees (got ${yaw.toFixed(2)} rad)`);
-  for (let i = 0; i < 40; i++) {
-    yaw = stepCockpitLookAngle(yaw, 0, 0.05);
+  assert.ok(
+    Math.abs(thirdYaw - Math.PI) < 1e-4,
+    `Holding Q in 3rd-person must stop cleanly at +180° (got ${thirdYaw.toFixed(3)} rad)`
+  );
+  for (let i = 0; i < 60; i++) {
+    thirdYaw = stepCockpitLookAngle(thirdYaw, 0, 0.05, THIRD_PERSON_MAX_LOOK_YAW);
   }
-  assert.ok(Math.abs(yaw - Math.PI * 2) < 0.05, `Releasing Q after >180 deg must settle cleanly to 2*PI (${yaw.toFixed(2)})`);
+  assert.ok(Math.abs(thirdYaw) < 0.02, `Releasing Q in 3rd-person must return cleanly to 0° (got ${thirdYaw.toFixed(3)})`);
+
+  let thirdRightYaw = 0;
+  for (let i = 0; i < 60; i++) {
+    thirdRightYaw = stepCockpitLookAngle(thirdRightYaw, 1, 0.05, THIRD_PERSON_MAX_LOOK_YAW);
+  }
+  assert.ok(
+    Math.abs(thirdRightYaw + Math.PI) < 1e-4,
+    `Holding E in 3rd-person must stop cleanly at -180° (got ${thirdRightYaw.toFixed(3)} rad)`
+  );
+
+  // 1st-person Q/E look caps strictly at side-glance (~±80°) and clamps down if switching from 180° 3rd-person
+  let fpYaw = 0;
+  for (let i = 0; i < 60; i++) {
+    fpYaw = stepCockpitLookAngle(fpYaw, -1, 0.05, FIRST_PERSON_MAX_LOOK_YAW);
+  }
+  assert.ok(
+    Math.abs(fpYaw - FIRST_PERSON_MAX_LOOK_YAW) < 1e-4 && fpYaw < Math.PI * 0.5,
+    `Holding Q in 1st-person must stop at side-glance (~80°, got ${(fpYaw * 180 / Math.PI).toFixed(1)}°)`
+  );
+  const clampedOnModeSwitch = stepCockpitLookAngle(Math.PI, -1, 0.05, FIRST_PERSON_MAX_LOOK_YAW);
+  assert.ok(
+    clampedOnModeSwitch <= FIRST_PERSON_MAX_LOOK_YAW + 1e-6,
+    `Entering 1st-person from 180° look must clamp within side-glance limit`
+  );
 });
 
 test('solid median poles/pillars stop high-speed cars without tunneling and median splitter suppresses NOS and bogs speed down', () => {
@@ -2464,6 +2528,896 @@ test('oncoming traffic seeds densely at launch and sustains lively 2-lane oncomi
     );
   }
 });
+
+test('balanced NOS upgrades keep boost top speed and recharge within fair limits while increasing drain & thermal load', () => {
+  const stock = computeCarPerformance('ferrari_f40', createDefaultTuning(), 'RWD', true);
+  const maxed = computeCarPerformance(
+    'ferrari_f40',
+    {
+      ...createDefaultTuning(),
+      engine: 'wangan_build',
+      tires: 'semi_slick',
+      aero: 'low_drag',
+      weight: 'carbon_shell',
+      sliders: { ...createDefaultTuning().sliders!, finalDrive: 0, downforce: 0 },
+    },
+    'RWD',
+    false
+  );
+
+  assert.ok(
+    maxed.boostTopSpeedKmh > stock.boostTopSpeedKmh + 8,
+    'Maxed NOS build should still feel meaningfully faster than stock'
+  );
+  assert.ok(
+    maxed.boostTopSpeedKmh <= 334,
+    `Balanced NOS boost cap must stay <= 334 km/h (got ${maxed.boostTopSpeedKmh})`
+  );
+  assert.ok(
+    maxed.nosGainMult <= 1.22,
+    `Balanced NOS recharge multiplier must stay <= 1.22 (got ${maxed.nosGainMult})`
+  );
+  assert.ok(
+    maxed.nosDrainMult > stock.nosDrainMult && maxed.nosHeatMult > stock.nosHeatMult,
+    'Higher NOS stage must carry real drain & heat trade-offs instead of infinite free boost'
+  );
+});
+
+test('Robber Radar Jammer & Smoke Screen counter pursuit fairly without being OP', () => {
+  assert.ok(ROBBER_JAMMER_COOLDOWN_SEC >= 20 && ROBBER_JAMMER_DURATION_SEC <= 6);
+  assert.ok(ROBBER_SMOKE_COOLDOWN_SEC >= 18);
+
+  const heli = stepHelicopterPursuit({
+    active: true,
+    heliX: 0,
+    heliZ: 200,
+    heliSpeedKmh: 210,
+    sweepPhase: 0,
+    targetX: 0,
+    targetZ: 200,
+    targetSpeedKmh: 210,
+    dt: 0.1,
+    difficulty: 'pro',
+    jammed: true,
+  });
+  assert.equal(heli.inBeam, false, 'Radar Jammer must break helicopter spotlight lock');
+
+  const heatNormal = stepDynamicHeatState({
+    heatMeter: 35,
+    mode: 'escalating',
+    baseCopCount: 2,
+    dt: 0.2,
+    closestCopDist: 25,
+    inHeliBeam: false,
+    robberSpeedKmh: 250,
+    recentlyRammed: false,
+    difficulty: 'pro',
+    jammed: false,
+  });
+  const heatJammed = stepDynamicHeatState({
+    heatMeter: 35,
+    mode: 'escalating',
+    baseCopCount: 2,
+    dt: 0.2,
+    closestCopDist: 25,
+    inHeliBeam: false,
+    robberSpeedKmh: 250,
+    recentlyRammed: false,
+    difficulty: 'pro',
+    jammed: true,
+  });
+  assert.ok(
+    heatJammed.heatMeter < heatNormal.heatMeter,
+    `Active Radar Jammer should suppress heat gain (normal=${heatNormal.heatMeter}, jammed=${heatJammed.heatMeter})`
+  );
+
+  const clouds = [{ id: 1, ownerId: 'robber-1', x: 0, z: 180, ttl: 3.5 }];
+  assert.equal(isPointInSmokeClouds(0.5, 181, 'cop-1', clouds), true);
+  assert.equal(isPointInSmokeClouds(0.5, 181, 'robber-1', clouds), false, 'Robber is immune to own smoke');
+  assert.equal(isPointInSmokeClouds(8.0, 181, 'cop-1', clouds), false);
+
+  const clearCmd = computeAiCopPursuitCommand({
+    cop: { x: 0, z: 170, speedKmh: 220, targetLane: 2 },
+    target: { x: 0, z: 205, speedKmh: 215 },
+    copIndex: 0,
+    totalCops: 2,
+    diff: AI_COP_DIFFICULTY_PROFILES.pro,
+    npcs: [],
+    mapId: 'shuto_c1',
+    inSmokeBlind: false,
+  });
+  const blindedCmd = computeAiCopPursuitCommand({
+    cop: { x: 0, z: 170, speedKmh: 220, targetLane: 2 },
+    target: { x: 0, z: 205, speedKmh: 215 },
+    copIndex: 0,
+    totalCops: 2,
+    diff: AI_COP_DIFFICULTY_PROFILES.pro,
+    npcs: [],
+    mapId: 'shuto_c1',
+    inSmokeBlind: true,
+  });
+  assert.ok(
+    blindedCmd.desiredSpeedKmh <= clearCmd.desiredSpeedKmh - 20,
+    `Smoke-blinded AI cop must slow notably (clear=${clearCmd.desiredSpeedKmh}, blinded=${blindedCmd.desiredSpeedKmh})`
+  );
+});
+
+test('4-5 star Spike Strips preserve an escape lane, trigger once, and puncture tires in physics', () => {
+  let seq = 1;
+  const impossible = buildSpikeStripHazard({
+    spawnZ: 400,
+    mapId: 'shuto_c1',
+    nextId: () => seq++,
+    blockedLanes: [0, 1, 2, 3],
+  });
+  assert.equal(impossible, null, 'Spike strip must never seal off the final escape lane');
+
+  const strip = buildSpikeStripHazard({
+    spawnZ: 400,
+    mapId: 'shuto_c1',
+    nextId: () => seq++,
+    blockedLanes: [0],
+    seed: 7,
+  });
+  assert.ok(strip !== null, 'Spike strip should deploy when >= 2 safe lanes exist');
+  assert.notEqual(strip!.lane, 0, 'Spike strip must not deploy on an already-blocked lane');
+
+  const firstHit = checkSpikeStripHit(395, 405, strip!.x, [strip!]);
+  assert.equal(firstHit?.id, strip!.id);
+  const secondHit = checkSpikeStripHit(395, 405, strip!.x, [strip!]);
+  assert.equal(secondHit, null, 'Triggered spike strip must not hit twice');
+
+  const p = createInitialPlayerState();
+  p.speedKmh = 260;
+  p.nos = 100;
+  p.punctureTimer = SPIKE_STRIP_PUNCTURE_SEC;
+  for (let i = 0; i < 60; i++) {
+    stepPlayerPhysics(
+      p,
+      { throttle: true, brake: false, left: false, right: false, boost: true },
+      1 / 30,
+      i / 30,
+      false
+    );
+  }
+  assert.equal(p.isBoosting, false, 'Flat tire from spike strip must lock NOS');
+  assert.ok(p.speedKmh < 235, `Punctured tire should drag top speed down (got ${p.speedKmh.toFixed(1)})`);
+});
+
+test('Breakaway ETC Toll Gates mix open & closed lanes and distinguish smash vs clean ETC pass', () => {
+  let tollZ = -1;
+  for (let z = 0; z < 8000; z += 40) {
+    if (getRoadBoundsAtZ(z, 'wangan_bayshore').feature === 'toll_plaza') {
+      tollZ = z;
+      break;
+    }
+  }
+  assert.ok(tollZ >= 0, 'Expected toll_plaza on wangan_bayshore');
+
+  const gate = getTollGateBarriersAtZ(tollZ, 'wangan_bayshore');
+  assert.ok(gate !== null && gate.closedLanes.length >= 2 && gate.openLanes.length >= 2);
+
+  const crossed = new Set<string>();
+  const closedLane = gate!.closedLanes[0];
+  const openLane = gate!.openLanes[0];
+
+  const smashRes = checkTollBarrierCross(
+    gate!.gateZ - 4,
+    gate!.gateZ + 4,
+    laneToX(closedLane),
+    'wangan_bayshore',
+    crossed
+  );
+  assert.equal(smashRes?.smashed, true, 'Crossing a closed ETC lane must trigger breakaway smash');
+
+  const repeatSmash = checkTollBarrierCross(
+    gate!.gateZ - 4,
+    gate!.gateZ + 4,
+    laneToX(closedLane),
+    'wangan_bayshore',
+    crossed
+  );
+  assert.equal(repeatSmash, null);
+
+  const openRes = checkTollBarrierCross(
+    gate!.gateZ - 4,
+    gate!.gateZ + 4,
+    laneToX(openLane),
+    'wangan_bayshore',
+    crossed
+  );
+  assert.equal(openRes?.passedOpen, true, 'Crossing an open green ETC lane must award clean ETC pass');
+});
+
+test('Crown Tag, Interactive JCT Fork Branching, and Normal-Run Hearts Modifier obey rules', () => {
+  assert.ok(computeCrownHoldPointsPerSec(255) > computeCrownHoldPointsPerSec(140));
+  const holder = { id: 'p1', name: 'DRIVER_1', x: 0, z: 300 };
+  const contenders = [holder, { id: 'p2', name: 'HUNTER', x: 2.1, z: 302.5 }];
+  assert.equal(evaluateCrownSteal(holder, contenders, CROWN_TAG_COOLDOWN_SEC), null, 'Cooldown must protect crown');
+  const stolen = evaluateCrownSteal(holder, contenders, 0);
+  assert.equal(stolen?.stolenById, 'p2', 'Close rival must steal the Golden Crown');
+
+  const branches = getJctForkBranches('shuto_c1', 0);
+  assert.notEqual(branches.leftMap, branches.rightMap);
+  assert.notEqual(branches.leftMap, 'shuto_c1');
+  assert.equal(resolveJctForkBranch(-3.2, branches), branches.leftMap);
+  assert.equal(resolveJctForkBranch(3.2, branches), branches.rightMap);
+
+  assert.equal(isHeartsEligibleMode('endless'), true);
+  assert.equal(isHeartsEligibleMode('competitive'), true);
+  assert.equal(isHeartsEligibleMode('sprint'), true);
+  assert.equal(isHeartsEligibleMode('cruise'), true);
+  assert.equal(isHeartsEligibleMode('crew_mode'), true);
+  assert.equal(isHeartsEligibleMode('cops_robbers'), false);
+  assert.equal(isHeartsEligibleMode('cops_robbers_pvp'), false);
+  assert.equal(isHeartsEligibleMode('crown_tag'), false);
+
+  assert.equal(clampMaxHearts(0), 1);
+  assert.equal(clampMaxHearts(15), 10);
+  assert.equal(clampMaxHearts(5), 5);
+
+  const hit1 = applyHeartDamage(2, 0);
+  assert.equal(hit1.lostHeart, true);
+  assert.equal(hit1.heartsRemaining, 1);
+  assert.equal(hit1.wrecked, false);
+  assert.equal(hit1.nextCooldownSec, HEART_DAMAGE_COOLDOWN_SEC);
+
+  const ignoredDuringCd = applyHeartDamage(1, 0.8);
+  assert.equal(ignoredDuringCd.lostHeart, false);
+  assert.equal(ignoredDuringCd.heartsRemaining, 1);
+
+  const finalHit = applyHeartDamage(1, 0);
+  assert.equal(finalHit.lostHeart, true);
+  assert.equal(finalHit.heartsRemaining, 0);
+  assert.equal(finalHit.wrecked, true);
+});
+
+test('smarter traffic weave gaps shift diagonally across pockets while never forming an unpassable dead wall', () => {
+  const rand = makeSeededRand(99001);
+  const traffic = createTrafficState();
+  seedInitialTraffic(traffic, 0, 'rush_hour', rand, 'shuto_c1', 'standard');
+
+  let playerZ = 0;
+  const openLanesSeen = new Set<number>();
+  for (let step = 0; step < 220; step++) {
+    playerZ += 3.2;
+    stepTrafficAI(traffic, playerZ, 'rush_hour', 1 / 30, rand, 210, 0, false, {
+      mapId: 'shuto_c1',
+      trafficSpeed: 'standard',
+    });
+    if (typeof traffic.openWeaveLane === 'number') {
+      openLanesSeen.add(traffic.openWeaveLane);
+    }
+    const [minLane, maxLane] = getSafeLaneRangeAtZ(playerZ + 60, 40, 'shuto_c1');
+    const totalActiveLanes = Math.max(2, maxLane - minLane + 1);
+    for (const npc of traffic.npcs) {
+      if (npc.isOncoming || npc.isRoadblock || npc.tunnelJackknife) continue;
+      const occupied = countOccupiedLanesNearZ(traffic.npcs, npc.z, 14, npc.id);
+      assert.ok(
+        occupied < totalActiveLanes,
+        `Traffic must never seal all ${totalActiveLanes} lanes at z=${npc.z.toFixed(1)} (occupied=${occupied})`
+      );
+    }
+  }
+  assert.ok(
+    openLanesSeen.size >= 2,
+    `Weave gap should shift diagonally across lanes rather than staying an obvious straight runway (saw lanes: ${[...openLanesSeen].join(',')})`
+  );
+});
+
+test('first-person swept-turn blind-spot HUD accurately predicts rear-corner clips, front-corner clips, speed-aware clears, jammed robbers, and walls/hazards', () => {
+  const player = createInitialPlayerState();
+  player.x = laneToX(2); // middle lane of 5-lane highway (lanes 0..4)
+  player.z = 220;
+  player.speedKmh = 180;
+
+  // 1) Completely open adjacent lanes -> both safe
+  const openRes = computeAdjacentLaneSafety({
+    player,
+    npcs: [],
+    remoteRacers: [],
+    selfId: 'self',
+    mapId: 'shuto_c1',
+  });
+  assert.equal(openRes.left.status, 'safe');
+  assert.equal(openRes.right.status, 'safe');
+
+  // 2) NPC barely behind rear bumper in left lane at matching speed -> swept turn catches REAR-CORNER clip!
+  const bsTraffic = createTrafficState();
+  const rearCornerNpc = spawnNpcAt(bsTraffic, 1, player.z - 5.2, 'sedan', makeSeededRand(101), 'shuto_c1', 'standard');
+  rearCornerNpc.x = laneToX(1);
+  rearCornerNpc.speedKmh = 175;
+  const bsRes = computeAdjacentLaneSafety({
+    player,
+    npcs: [rearCornerNpc],
+    remoteRacers: [],
+    selfId: 'self',
+    mapId: 'shuto_c1',
+  });
+  assert.equal(bsRes.left.status, 'danger');
+  assert.equal(bsRes.left.impactCorner, 'rear');
+  assert.equal(bsRes.left.reason, 'rear_corner');
+  assert.equal(bsRes.right.status, 'safe');
+  assert.ok(bsRes.threatIds.has(`npc:${rearCornerNpc.id}`));
+  assert.ok(bsRes.nearbyVehicles.some((v) => v.id === `npc:${rearCornerNpc.id}` && v.isThreat));
+
+  // 2b) Speed-aware intelligence: player blasting at 280 km/h pulling fast away from 100 km/h sedan 8m behind -> SAFE!
+  const fastPlayer = { ...player, speedKmh: 280 };
+  const slowPassedNpc = spawnNpcAt(bsTraffic, 3, player.z - 8.2, 'sedan', makeSeededRand(102), 'shuto_c1', 'standard');
+  slowPassedNpc.x = laneToX(3);
+  slowPassedNpc.speedKmh = 100;
+  const fastPullAwayRes = computeAdjacentLaneSafety({
+    player: fastPlayer,
+    npcs: [slowPassedNpc],
+    remoteRacers: [],
+    selfId: 'self',
+    mapId: 'shuto_c1',
+  });
+  assert.equal(fastPullAwayRes.right.status, 'safe', 'Fast player pulling cleanly away from slow rear car must read SAFE');
+
+  // 2c) Slow truck 13m ahead in left lane while player rockets at 270 km/h -> FRONT-CORNER clip!
+  const slowAheadTruck = spawnNpcAt(bsTraffic, 1, player.z + 13.0, 'box_truck', makeSeededRand(103), 'shuto_c1', 'standard');
+  slowAheadTruck.x = laneToX(1);
+  slowAheadTruck.speedKmh = 110;
+  const frontClipRes = computeAdjacentLaneSafety({
+    player: { ...player, speedKmh: 270 },
+    npcs: [slowAheadTruck],
+    remoteRacers: [],
+    selfId: 'self',
+    mapId: 'shuto_c1',
+  });
+  assert.equal(frontClipRes.left.status, 'danger');
+  assert.equal(frontClipRes.left.impactCorner, 'front');
+  assert.equal(frontClipRes.left.reason, 'front_corner');
+
+  // 3) Fast-closing rival approaching from behind in right lane -> catches REAR-CORNER clip during lane switch
+  const fastRival: RemoteRacerState = {
+    id: 'rival_fast',
+    name: 'FAST',
+    slot: 1,
+    tagColor: '#38bdf8',
+    carModel: 'ferrari_f40',
+    isBot: true,
+    isHost: false,
+    x: laneToX(3),
+    z: player.z - 16,
+    speedKmh: 280,
+    yaw: 0,
+    score: 0,
+    combo: 1,
+    busts: 0,
+    passiveMode: false,
+    isBraking: false,
+    isBoosting: true,
+    hazardsOn: false,
+    sirenOn: false,
+    role: 'racer',
+    hp: 100,
+    bustedOut: false,
+    inLobby: false,
+    lastUpdated: 0,
+  };
+  const closingRes = computeAdjacentLaneSafety({
+    player,
+    npcs: [],
+    remoteRacers: [fastRival],
+    selfId: 'self',
+    mapId: 'shuto_c1',
+  });
+  assert.equal(closingRes.right.status, 'danger');
+  assert.equal(closingRes.right.impactCorner, 'rear');
+
+  // 4) Jammed robber in right lane is hidden from cop viewer's radar
+  const jammedRobber: RemoteRacerState = {
+    ...fastRival,
+    id: 'robber_jam',
+    role: 'robber',
+    z: player.z - 3,
+    jammerActive: true,
+  };
+  const jammedForCop = computeAdjacentLaneSafety({
+    player,
+    npcs: [],
+    remoteRacers: [jammedRobber],
+    selfId: 'self',
+    viewerRole: 'cop',
+    mapId: 'shuto_c1',
+  });
+  assert.equal(jammedForCop.right.status, 'safe', 'Jammed robber must be masked on cop radar');
+
+  // 5) Outer highway wall on leftmost lane (lane 0) -> left wall, right safe
+  const wallPlayer = { ...player, x: laneToX(0) };
+  const wallRes = computeAdjacentLaneSafety({
+    player: wallPlayer,
+    npcs: [],
+    remoteRacers: [],
+    selfId: 'self',
+    mapId: 'shuto_c1',
+    oncomingTraffic: false,
+  });
+  assert.equal(wallRes.left.status, 'wall');
+  assert.equal(wallRes.left.reason, 'barrier');
+  assert.equal(wallRes.right.status, 'safe');
+
+  // 6) Active JCT fork concrete gore -> crossing into gore reports 'wall' ('fork')
+  let forkZ = -1;
+  for (let z = 0; z <= 5000; z += 20) {
+    const h = getRoadHazardAtZ(z, 'shuto_c1', { roadSplitsEnabled: true });
+    if (h.fork?.active && h.fork.dividerRightX > 0.6) {
+      forkZ = z;
+      break;
+    }
+  }
+  assert.ok(forkZ >= 0, 'Expected to locate an active JCT fork zone on shuto_c1');
+  const forkPlayer = { ...player, x: laneToX(1), z: forkZ };
+  const forkRes = computeAdjacentLaneSafety({
+    player: forkPlayer,
+    npcs: [],
+    remoteRacers: [],
+    selfId: 'self',
+    mapId: 'shuto_c1',
+    roadSplitsEnabled: true,
+  });
+  assert.equal(forkRes.right.status, 'wall');
+  assert.equal(forkRes.right.reason, 'fork');
+});
+
+test('street rival AI keeps consistent positions without phantom lapping, steers smoothly without teleporting, and separates solidly from other bots', () => {
+  const diff = {
+    minSpeed: 120,
+    maxSpeed: 280,
+    cruiseOffset: 10,
+    weaveSkill: 0.85,
+    scoreRate: 1.0,
+  };
+  const rand = makeSeededRand(7741);
+
+  // 1) Ahead rival 420m ahead of human must NEVER warp behind human (no phantom lapping)
+  const aheadBot: StreetRivalAgent = {
+    id: 'bot_ahead',
+    slot: 1,
+    role: 'racer',
+    isBot: true,
+    x: laneToX(2),
+    z: 920,
+    vx: 0,
+    speedKmh: 240,
+    yaw: 0,
+    isBraking: false,
+    isBoosting: false,
+    hazardsOn: false,
+    score: 0,
+    combo: 1,
+    targetLane: 2,
+    laneTimer: 2,
+  };
+  const humanZ = 500;
+  let prevZ = aheadBot.z;
+  for (let i = 0; i < 60; i++) {
+    stepStreetRivalBot({
+      racer: aheadBot,
+      allRacers: [aheadBot],
+      npcs: [],
+      dt: 0.05,
+      anchorZ: humanZ,
+      anchorSpeed: 200,
+      hasHumans: true,
+      gameMode: 'endless',
+      diff,
+      mapId: 'shuto_c1',
+      oncomingTraffic: false,
+      hazardOpts: {},
+      rng: rand,
+    });
+    assert.ok(aheadBot.z > prevZ, `Ahead rival z must advance monotonically without warping backward (${aheadBot.z} <= ${prevZ})`);
+    assert.ok(aheadBot.z > humanZ + 350, 'Ahead rival must remain genuinely ahead of player rather than teleporting behind');
+    prevZ = aheadBot.z;
+  }
+
+  // 2) Lane changes use bounded lateral speed (no instant teleport shifts)
+  const shifter: StreetRivalAgent = {
+    ...aheadBot,
+    id: 'bot_shift',
+    x: laneToX(2),
+    z: 200,
+    vx: 0,
+    speedKmh: 210,
+    targetLane: 3,
+    laneTimer: 0,
+  };
+  let maxLatVel = 0;
+  for (let i = 0; i < 30; i++) {
+    const beforeX = shifter.x;
+    stepStreetRivalBot({
+      racer: shifter,
+      allRacers: [shifter],
+      npcs: [],
+      dt: 0.05,
+      anchorZ: 180,
+      anchorSpeed: 210,
+      hasHumans: true,
+      gameMode: 'endless',
+      diff,
+      mapId: 'shuto_c1',
+      oncomingTraffic: false,
+      hazardOpts: {},
+      rng: rand,
+    });
+    const latVel = Math.abs(shifter.x - beforeX) / 0.05;
+    if (latVel > maxLatVel) maxLatVel = latVel;
+  }
+  assert.ok(
+    maxLatVel <= 5.6,
+    `Rival lateral steering velocity must remain human-bounded <= 5.6 m/s (got ${maxLatVel.toFixed(2)} m/s)`
+  );
+
+  // 3) Solid bot-vs-bot collision separation eliminates overlap so AI players never phase through each other
+  const botA: StreetRivalAgent = {
+    ...aheadBot,
+    id: 'bot_a',
+    x: laneToX(2) - 0.35,
+    z: 300,
+    vx: 1.5,
+    targetLane: 2,
+  };
+  const botB: StreetRivalAgent = {
+    ...aheadBot,
+    id: 'bot_b',
+    slot: 2,
+    x: laneToX(2) + 0.35,
+    z: 300.6,
+    vx: -1.5,
+    targetLane: 2,
+  };
+  const seps = resolveBotVsBotCollisions([botA, botB], 'shuto_c1', false, {});
+  assert.ok(seps >= 1, 'Overlapping AI bots must trigger solid collision separation');
+  const dxAfter = Math.abs(botB.x - botA.x);
+  const dzAfter = Math.abs(botB.z - botA.z);
+  assert.ok(
+    dxAfter >= PLAYER_DIMENSIONS.width + 0.1 || dzAfter >= PLAYER_DIMENSIONS.length + 0.15,
+    `Bots must be cleanly separated after collision resolution (dx=${dxAfter.toFixed(2)}, dz=${dzAfter.toFixed(2)})`
+  );
+});
+
+test('crashed NPC cars stay solid after impact and never turn into ghosts', () => {
+  const rand = makeSeededRand(90210);
+  const traffic = createTrafficState();
+  const npc = spawnNpcAt(traffic, 2, 204, 'sedan', rand);
+  npc.x = laneToX(2);
+  npc.speedKmh = 95;
+  npc.baseSpeedKmh = 95;
+
+  const player = createInitialPlayerState();
+  player.x = npc.x + 0.35;
+  player.z = npc.z - 2.0;
+  player.speedKmh = 235;
+
+  const impact = resolveSolidCollisions(player, traffic.npcs, 'shuto_c1', false);
+  assert.equal(impact.collidedNpc?.id, npc.id, 'Initial crash must be solid');
+  assert.ok((npc.crashSpinTimer ?? 0) > 0.3, 'Crashed car must spin out');
+
+  // Advance well past 1.8s (3.0s total) -> car MUST stay solid!
+  for (let i = 0; i < 60; i++) {
+    stepTrafficAI(traffic, npc.z - 15, 'rush_hour', 0.05, rand, 180, player.x, false, { mapId: 'shuto_c1' });
+  }
+
+  player.x = npc.x;
+  player.z = npc.z;
+  player.speedKmh = 210;
+  const laterHit = resolveSolidCollisions(player, [npc], 'shuto_c1', false);
+  assert.equal(laterHit.collidedNpc?.id, npc.id, 'Crashed NPC must remain solid and never become a ghost');
+});
+
+test('passive ghost mode on player/rival never mutates shared NPC wheel or window materials', () => {
+  const prevDoc = (globalThis as unknown as { document?: unknown }).document;
+  const fakeGrad = { addColorStop() {} };
+  const fakeCtx = new Proxy<Record<string, unknown>>(
+    {
+      createLinearGradient: () => fakeGrad,
+      createRadialGradient: () => fakeGrad,
+      measureText: () => ({ width: 32 }),
+    },
+    {
+      get(target, prop: string) {
+        if (prop in target) return target[prop];
+        return () => {};
+      },
+      set(target, prop: string, value: unknown) {
+        target[prop] = value;
+        return true;
+      },
+    }
+  );
+  (globalThis as unknown as { document: unknown }).document = {
+    createElement: () => ({ width: 64, height: 32, getContext: () => fakeCtx }),
+  };
+
+  try {
+    const playerRig = buildJdmPlayerCar('rx7_yellow', createDefaultCustomization('rx7_yellow'), 'racer', 'gameplay');
+    const npcSpec = generateProceduralVehicleSpec('sedan', makeSeededRand(42));
+    const npcRig = buildProceduralNpcVehicle(npcSpec);
+
+    // Toggle passive ghost ON and then OFF on the player rig
+    playerRig.setPassiveGhost?.(true);
+
+    // Every single mesh on the NPC rig must remain completely unaffected (never turned translucent!)
+    let npcMeshesChecked = 0;
+    npcRig.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          const mat = m as THREE.Material & { opacity: number };
+          // Only groundGlow / emissive decals intentionally use transparent; solid tires/windows/body must stay opaque
+          if (mat.depthWrite !== false) {
+            assert.equal(mat.transparent, false, 'NPC solid material must never be mutated to transparent by player passive ghost');
+            assert.equal(mat.opacity, 1, 'NPC solid material opacity must remain 1.0');
+            npcMeshesChecked++;
+          }
+        }
+      }
+    });
+    assert.ok(npcMeshesChecked >= 4, `Expected at least 4 solid NPC meshes checked, got ${npcMeshesChecked}`);
+
+    playerRig.setPassiveGhost?.(false);
+    disposeVehicleRig(playerRig);
+    disposeVehicleRig(npcRig);
+  } finally {
+    if (prevDoc === undefined) {
+      delete (globalThis as unknown as { document?: unknown }).document;
+    } else {
+      (globalThis as unknown as { document: unknown }).document = prevDoc;
+    }
+  }
+});
+
+test('mergeStaticGroupMeshes reduces draw calls with zero triangle loss while respecting skipped, hidden, and protected meshes', () => {
+  const root = new THREE.Group();
+  const matA = new THREE.MeshStandardMaterial({ color: 0x38bdf8 });
+  const matB = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
+  const sharedGeo = new THREE.BoxGeometry(1, 1, 1);
+  let sharedDisposed = false;
+  const origDispose = sharedGeo.dispose.bind(sharedGeo);
+  sharedGeo.dispose = () => {
+    sharedDisposed = true;
+    origDispose();
+  };
+
+  for (let i = 0; i < 5; i++) {
+    const m = new THREE.Mesh(sharedGeo, matA);
+    m.position.set(i * 2, 0, 0);
+    root.add(m);
+  }
+  for (let i = 0; i < 3; i++) {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 1, 8), matB);
+    m.position.set(0, 2, i * 2);
+    root.add(m);
+  }
+  // Dynamic skipped mesh and hidden mesh must remain untouched
+  const dynamicMesh = new THREE.Mesh(sharedGeo, matA);
+  dynamicMesh.position.set(0, 5, 0);
+  root.add(dynamicMesh);
+
+  const hiddenMesh = new THREE.Mesh(sharedGeo, matA);
+  hiddenMesh.visible = false;
+  root.add(hiddenMesh);
+
+  const countTriangles = (group: THREE.Object3D): number => {
+    let tris = 0;
+    group.traverse((o) => {
+      if (o instanceof THREE.Mesh && o.visible) {
+        const g = o.geometry;
+        tris += g.index ? g.index.count / 3 : g.attributes.position.count / 3;
+      }
+    });
+    return tris;
+  };
+
+  const trisBefore = countTriangles(root);
+  const stats = mergeStaticGroupMeshes(root, {
+    skipObjects: new Set([dynamicMesh]),
+    protectedGeometries: new Set([sharedGeo]),
+  });
+  const trisAfter = countTriangles(root);
+
+  assert.equal(trisAfter, trisBefore, 'Merging static meshes must preserve 100% of visible triangles');
+  assert.equal(stats.sourceMeshesMerged, 8, 'Should merge the 5 matA + 3 matB visible static meshes');
+  assert.equal(stats.mergedMeshesCreated, 2, 'Should create exactly 2 merged meshes (1 per material)');
+  assert.equal(stats.drawCallsSaved, 6);
+  assert.equal(sharedDisposed, false, 'Protected shared geometries must never be disposed');
+  assert.equal(dynamicMesh.parent, root, 'Skipped dynamic mesh must stay in scene graph');
+  assert.equal(dynamicMesh.matrixAutoUpdate, true, 'Skipped dynamic mesh must remain unfrozen');
+  assert.equal(hiddenMesh.parent, root, 'Hidden mesh must stay untouched');
+  assert.equal(root.matrixAutoUpdate, true, 'Root group itself must stay unfrozen');
+
+  const frozenGroup = new THREE.Group();
+  const child = new THREE.Mesh(sharedGeo, matA);
+  frozenGroup.add(child);
+  freezeStaticSubtree(frozenGroup);
+  assert.equal(frozenGroup.matrixAutoUpdate, true);
+  assert.equal(child.matrixAutoUpdate, false);
+});
+
+test('windshield HUD defaults to enabled and background music sequencer is removed', () => {
+  assert.equal(DEFAULT_GRAPHICS_SETTINGS.windshieldHud, true);
+  assert.equal(DEFAULT_GRAPHICS_SETTINGS.rainEffects, true);
+  const audio = new SoundEngine();
+  assert.equal('setMusicMuted' in audio, false, 'Background music API must be removed from SoundEngine');
+  assert.equal('isMusicMuted' in audio, false, 'Background music state must be removed from SoundEngine');
+});
+
+test('unified single-pass mirror UV slices match physical mirror aspects, reflect horizontally, and merge into 1 draw call', () => {
+  const targetW = 1024;
+  const targetH = 224;
+  const { left, rear, right } = UNIFIED_MIRROR_SLICES;
+
+  for (const [name, slice] of Object.entries(UNIFIED_MIRROR_SLICES)) {
+    assert.ok(slice.uMin >= 0 && slice.uMax <= 1 && slice.uMin < slice.uMax, `${name} u range invalid`);
+    assert.ok(slice.vMin >= 0 && slice.vMax <= 1 && slice.vMin < slice.vMax, `${name} v range invalid`);
+  }
+
+  // Backward-looking camera has -X (left lanes) on +U (u -> 1) and +X (right lanes) on -U (u -> 0)
+  assert.ok(left.uMin > 0.5 && left.uMax === 1.0, 'Left wing mirror must sample right (+U) side of rear camera');
+  assert.ok(Math.abs((rear.uMin + rear.uMax) * 0.5 - 0.5) < 0.01, 'Center rearview mirror must be centered on u=0.5');
+  assert.ok(right.uMin === 0.0 && right.uMax < 0.5, 'Right wing mirror must sample left (-U) side of rear camera');
+
+  // Verify slice aspect ratios match physical mirror pane dimensions within 5% (zero stretching!)
+  const sliceAspect = (s: { uMin: number; uMax: number; vMin: number; vMax: number }) =>
+    ((s.uMax - s.uMin) * targetW) / ((s.vMax - s.vMin) * targetH);
+  assert.ok(Math.abs(sliceAspect(left) - 0.22 / 0.124) / (0.22 / 0.124) < 0.05, 'Left mirror aspect must stay unstretched');
+  assert.ok(Math.abs(sliceAspect(rear) - 0.42 / 0.094) / (0.42 / 0.094) < 0.05, 'Rear mirror aspect must stay unstretched');
+  assert.ok(Math.abs(sliceAspect(right) - 0.22 / 0.124) / (0.22 / 0.124) < 0.05, 'Right mirror aspect must stay unstretched');
+
+  // Verify createMirroredSlicePlaneGeo flips U horizontally and maps V within the slice
+  const rearGeo = createMirroredSlicePlaneGeo(0.42, 0.094, rear);
+  const uv = rearGeo.attributes.uv;
+  // PlaneGeometry vertex 0 is top-left (origU=0, origV=1), vertex 1 is top-right (origU=1, origV=1)
+  assert.ok(Math.abs(uv.getX(0) - rear.uMax) < 1e-6, 'Top-left vertex should map to slice uMax (horizontal mirror flip)');
+  assert.ok(Math.abs(uv.getX(1) - rear.uMin) < 1e-6, 'Top-right vertex should map to slice uMin (horizontal mirror flip)');
+  assert.ok(Math.abs(uv.getY(0) - rear.vMax) < 1e-6, 'Top vertex should map to slice vMax');
+  assert.ok(Math.abs(uv.getY(2) - rear.vMin) < 1e-6, 'Bottom vertex should map to slice vMin');
+
+  // Verify all 3 mirror panes sharing one unified material merge into 1 single draw call
+  const mirrorGroup = new THREE.Group();
+  const sharedMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  mirrorGroup.add(new THREE.Mesh(createMirroredSlicePlaneGeo(0.22, 0.124, left), sharedMat));
+  mirrorGroup.add(new THREE.Mesh(rearGeo, sharedMat));
+  mirrorGroup.add(new THREE.Mesh(createMirroredSlicePlaneGeo(0.22, 0.124, right), sharedMat));
+  const stats = mergeStaticGroupMeshes(mirrorGroup);
+  assert.equal(stats.sourceMeshesMerged, 3);
+  assert.equal(stats.mergedMeshesCreated, 1, 'All 3 mirrors must merge into 1 single GPU draw call');
+  assert.equal(stats.drawCallsSaved, 2);
+});
+
+test('manual throttle keeps car stationary until W/GAS is held, prevents standstill sliding, and coasts to 0', () => {
+  const player = createInitialPlayerState();
+  player.speedKmh = 0;
+  player.gear = 1;
+  player.rpm = 1.2;
+
+  let t = 0;
+  // Releasing W + pressing steer right at 0 km/h must keep speed=0 and not slide sideways
+  for (let i = 0; i < 60; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: false, brake: false, left: false, right: true, boost: false },
+      1 / 60,
+      t,
+      false
+    );
+  }
+  assert.equal(player.speedKmh, 0, 'Car must stay at 0 km/h when throttle is released');
+  assert.equal(player.z, 0, 'Car must not move forward when W/GAS is not held');
+  assert.ok(Math.abs(player.x) < 0.01, 'Stopped car must not slide sideways when steering');
+
+  // Holding throttle launches cleanly from 0 km/h
+  for (let i = 0; i < 90; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: true, brake: false, left: false, right: false, boost: false },
+      1 / 60,
+      t,
+      false
+    );
+  }
+  assert.ok(player.speedKmh > 95, `Holding W must launch from 0 km/h (got ${player.speedKmh.toFixed(1)})`);
+
+  // Releasing W coasts all the way back to 0 km/h (and braking stops faster)
+  for (let i = 0; i < 600; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      player,
+      { throttle: false, brake: false, left: false, right: false, boost: false },
+      1 / 60,
+      t,
+      false
+    );
+  }
+  assert.equal(player.speedKmh, 0, 'Releasing W in manual mode must coast down to 0 km/h');
+});
+
+test('continuous analog steerAxis guides smooth proportional lane weaving for mobile touch pad', () => {
+  const gentle = createInitialPlayerState();
+  const sharp = createInitialPlayerState();
+  gentle.speedKmh = 180;
+  sharp.speedKmh = 180;
+
+  let t = 0;
+  for (let i = 0; i < 45; i++) {
+    t += 1 / 60;
+    stepPlayerPhysics(
+      gentle,
+      { throttle: true, brake: false, left: false, right: false, steerAxis: 0.35, boost: false },
+      1 / 60,
+      t,
+      false
+    );
+    stepPlayerPhysics(
+      sharp,
+      { throttle: true, brake: false, left: false, right: false, steerAxis: 1.0, boost: false },
+      1 / 60,
+      t,
+      false
+    );
+  }
+
+  assert.ok(gentle.x > 0.5, 'Positive analog steerAxis should steer right');
+  assert.ok(sharp.x > gentle.x * 1.8, 'Full steerAxis=1.0 should weave notably sharper than steerAxis=0.35');
+});
+
+test('evaluateMobileDevice detects phones and honors query overrides cleanly', () => {
+  const desktop = evaluateMobileDevice({
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0',
+    maxTouchPoints: 0,
+    coarsePointer: false,
+    innerWidth: 1440,
+    innerHeight: 900,
+    search: '',
+  });
+  assert.equal(desktop.isMobile, false);
+  assert.equal(desktop.isPortrait, false);
+  assert.equal(desktop.isCompactLandscape, false);
+
+  const iphonePortrait = evaluateMobileDevice({
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148',
+    maxTouchPoints: 5,
+    coarsePointer: true,
+    innerWidth: 390,
+    innerHeight: 844,
+    search: '',
+  });
+  assert.equal(iphonePortrait.isMobile, true);
+  assert.equal(iphonePortrait.isPortrait, true);
+  assert.equal(iphonePortrait.isCompactLandscape, false);
+
+  const phoneLandscape = evaluateMobileDevice({
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile Safari/537.36',
+    maxTouchPoints: 5,
+    coarsePointer: true,
+    innerWidth: 844,
+    innerHeight: 390,
+    search: '',
+  });
+  assert.equal(phoneLandscape.isMobile, true);
+  assert.equal(phoneLandscape.isPortrait, false);
+  assert.equal(phoneLandscape.isCompactLandscape, true);
+
+  const forcedMobile = evaluateMobileDevice({
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+    maxTouchPoints: 0,
+    coarsePointer: false,
+    innerWidth: 1440,
+    innerHeight: 900,
+    search: '?autostart=1&mobile=1',
+  });
+  assert.equal(forcedMobile.isMobile, true);
+
+  setProtectedGlbKeys(['rx7_yellow']);
+  assert.equal(evictUnusedGlbTemplates(['rx7_yellow']), 0);
+  assert.ok(getCachedGlbTemplateCount() >= 0);
+});
+
 
 
 

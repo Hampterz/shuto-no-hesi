@@ -5,6 +5,7 @@ import {
   MapId,
   NpcVehicle,
   PlayerPhysicsState,
+  PlayerRole,
   RemoteRacerState,
   laneToX,
   roadCurveOffset,
@@ -15,6 +16,7 @@ export interface MinimapDataRef {
   npcs: NpcVehicle[];
   remoteRacers: RemoteRacerState[];
   selfId: string;
+  viewerRole?: PlayerRole;
   mapId?: MapId;
   oncomingTraffic?: boolean;
   roadSplitsEnabled?: boolean;
@@ -36,6 +38,8 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
   useEffect(() => {
     let rafId = 0;
     let lastDraw = 0;
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d') ?? null;
 
     const drawChevronUp = (
       ctx: CanvasRenderingContext2D,
@@ -82,11 +86,8 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
       if (now - lastDraw < 65) return; // ~15Hz smooth retro radar update
       lastDraw = now;
 
-      const canvas = canvasRef.current;
       const data = dataRef.current;
-      if (!canvas || !data) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
+      if (!canvas || !ctx || !data) return;
 
       const W = canvas.width;
       const H = canvas.height;
@@ -260,6 +261,8 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
       for (let i = 0; i < data.remoteRacers.length; i++) {
         const r = data.remoteRacers[i];
         if (r.id === data.selfId || r.bustedOut) continue;
+        // Radar Jammer hides active robber from Cop players' radar
+        if (data.viewerRole === 'cop' && r.role !== 'cop' && r.jammerActive) continue;
 
         const isCop = r.role === 'cop';
         const dz = r.z - playerZ;
@@ -286,7 +289,15 @@ export const MinimapCanvas: React.FC<MinimapCanvasProps> = ({ dataRef }) => {
           ctx.fillStyle = blinkPhase ? '#38bdf8' : '#ef4444';
           ctx.fillRect(mx, my - 1, 2, 2);
         } else {
-          drawChevronUp(ctx, mx, my, 5, 7, r.tagColor || '#facc15', '#05070d');
+          if (r.hasCrown) {
+            const crownR = 5 + ((now / 120) % 4);
+            ctx.strokeStyle = blinkPhase ? '#fde047' : '#f59e0b';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(mx, my, crownR, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          drawChevronUp(ctx, mx, my, 5, 7, r.hasCrown ? '#fde047' : r.tagColor || '#facc15', '#05070d');
         }
       }
 

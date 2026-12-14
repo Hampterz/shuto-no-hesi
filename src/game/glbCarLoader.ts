@@ -205,12 +205,128 @@ interface CachedGlbTemplate {
 export const F40_GLB_URL = GLB_MODEL_SPECS.ferrari_f40.url;
 const DRACO_DECODER_PATH = '/draco/gltf/';
 const GLB_MAGIC_UINT32 = 0x46546c67;
+export const MAX_CACHED_GLB_TEMPLATES = 4;
 
 const templatePromises = new Map<GlbModelKey, Promise<CachedGlbTemplate>>();
 const cachedTemplates = new Map<GlbModelKey, CachedGlbTemplate>();
+const templateLruOrder: GlbModelKey[] = [];
+const protectedTemplateKeys = new Set<GlbModelKey>();
 const loadStatuses = new Map<GlbModelKey, GlbLoadStateSnapshot>();
 const modelListeners = new Map<GlbModelKey, Set<(snap: GlbLoadStateSnapshot) => void>>();
 const globalListeners = new Set<(snap: GlbLoadStateSnapshot) => void>();
+
+function touchTemplateLru(key: GlbModelKey): void {
+  const idx = templateLruOrder.indexOf(key);
+  if (idx !== -1) templateLruOrder.splice(idx, 1);
+  templateLruOrder.push(key);
+}
+
+function disposeTextureSafe(tex: THREE.Texture | null | undefined, seen: Set<THREE.Texture>): void {
+  if (!tex || seen.has(tex)) return;
+  seen.add(tex);
+  const img = tex.image as { close?: () => void } | undefined;
+  tex.dispose();
+  if (img && typeof img.close === 'function') {
+    try {
+      img.close();
+    } catch {
+      // Ignore already-closed ImageBitmap
+    }
+  }
+}
+
+function disposeCachedTemplate(key: GlbModelKey, tpl: CachedGlbTemplate): void {
+  const disposedGeos = new Set<THREE.BufferGeometry>();
+  const disposedMats = new Set<THREE.Material>();
+  const disposedTex = new Set<THREE.Texture>();
+
+  const disposeBranch = (root: THREE.Object3D) => {
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+          disposedGeos.add(obj.geometry);
+          obj.geometry.dispose();
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!m || disposedMats.has(m)) continue;
+          disposedMats.add(m);
+          const rec = m as unknown as Record<string, unknown>;
+          for (const prop of [
+            'map',
+            'normalMap',
+            'roughnessMap',
+            'metalnessMap',
+            'emissiveMap',
+            'aoMap',
+            'alphaMap',
+            'bumpMap',
+            'specularMap',
+            'envMap',
+          ]) {
+            const val = rec[prop];
+            if (val instanceof THREE.Texture) {
+              disposeTextureSafe(val, disposedTex);
+            }
+          }
+          m.dispose();
+        }
+      }
+    });
+  };
+
+  disposeBranch(tpl.bodyRoot);
+  for (const w of tpl.wheels) {
+    disposeBranch(w.spinRoot);
+    disposeBranch(w.caliperRoot);
+  }
+  disposeTextureSafe(tpl.ae86DiffuseTexture, disposedTex);
+
+  cachedTemplates.delete(key);
+  templatePromises.delete(key);
+  const idx = templateLruOrder.indexOf(key);
+  if (idx !== -1) templateLruOrder.splice(idx, 1);
+  setLoadStatus(key, 'idle', null);
+}
+
+export function setProtectedGlbKeys(keys: Iterable<GlbModelKey>): void {
+  protectedTemplateKeys.clear();
+  for (const k of keys) {
+    protectedTemplateKeys.add(k);
+  }
+}
+
+export function evictUnusedGlbTemplates(
+  extraProtectedKeys?: Iterable<GlbModelKey>,
+  maxCached: number = MAX_CACHED_GLB_TEMPLATES
+): number {
+  const protectedSet = new Set<GlbModelKey>(protectedTemplateKeys);
+  if (extraProtectedKeys) {
+    for (const k of extraProtectedKeys) {
+      protectedSet.add(k);
+    }
+  }
+  let evicted = 0;
+  for (let i = 0; i < templateLruOrder.length && cachedTemplates.size > maxCached; ) {
+    const candidate = templateLruOrder[i];
+    if (protectedSet.has(candidate)) {
+      i++;
+      continue;
+    }
+    const tpl = cachedTemplates.get(candidate);
+    if (tpl) {
+      disposeCachedTemplate(candidate, tpl);
+      evicted += 1;
+    } else {
+      templateLruOrder.splice(i, 1);
+    }
+  }
+  return evicted;
+}
+
+export function getCachedGlbTemplateCount(): number {
+  return cachedTemplates.size;
+}
 
 export function resolveGlbKeyForCar(
   model: PlayerCarModel,
@@ -1652,12 +1768,15 @@ async function loadGlbTemplate(key: GlbModelKey): Promise<CachedGlbTemplate> {
     rx7EmissiveColors,
   };
   cachedTemplates.set(key, tpl);
+  touchTemplateLru(key);
+  evictUnusedGlbTemplates([key]);
   return tpl;
 }
 
 export function getGlbTemplate(key: GlbModelKey): Promise<CachedGlbTemplate> {
   const existing = cachedTemplates.get(key);
   if (existing) {
+    touchTemplateLru(key);
     if (getGlbModelLoadStatus(key).status !== 'ready') {
       setLoadStatus(key, 'ready', null);
     }
@@ -1690,24 +1809,12 @@ export function preloadGlbCarModel(key: GlbModelKey): void {
   });
 }
 
+/**
+ * Retained for backwards compatibility, but intentionally loads on-demand only
+ * so unused 3D car assets do not bloat browser RAM (~1.5-2GB saved).
+ */
 export function preloadAllPopularGlbModels(): void {
-  if (typeof window === 'undefined') return;
-  const priorityOrder: GlbModelKey[] = [
-    'rx7_yellow',
-    'ae86_panda',
-    'ferrari_f40',
-    'grotti_cheetah',
-    'jdm_sport_99',
-    'kiri_94_racemod',
-    'low_poly_car',
-    'nfr_90',
-    'thunderbolt_96',
-    'cop_gallo_99',
-    'cop_thunderbolt_96',
-  ];
-  for (const k of priorityOrder) {
-    preloadGlbCarModel(k);
-  }
+  // No-op: GLBs stream strictly on demand with LRU eviction.
 }
 
 export function preloadFerrariF40Model(): void {
@@ -2096,6 +2203,7 @@ export function tryCreateGlbCarInstanceSync(
 ): LoadedGlbCarInstance | null {
   const tpl = cachedTemplates.get(key);
   if (!tpl) return null;
+  touchTemplateLru(key);
   return instantiateGlbFromTemplate(tpl, customization, role);
 }
 

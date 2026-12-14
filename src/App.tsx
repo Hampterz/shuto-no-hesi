@@ -3,8 +3,10 @@ import { GameHud } from './components/GameHud';
 import { GaragePanel } from './components/GaragePanel';
 import { LobbyModal } from './components/LobbyModal';
 import { MinimapDataRef } from './components/MinimapCanvas';
+import { MobileTouchKey } from './components/MobileControls';
 import { PauseModal, RunSummaryModal } from './components/StatusModal';
 import { TitleScreen } from './components/TitleScreen';
+import { useMobileDevice } from './utils/mobileDetect';
 import { MultiplayerClient } from './game/multiplayerClient';
 import {
   applyCollisionImpact,
@@ -15,22 +17,44 @@ import {
   updateProximityMultiplier,
   updateSlipstreamDraft,
 } from './game/physics';
-import { getRoadBoundsAtZ } from './game/roadLayout';
+import { getRoadBoundsAtZ, getRoadHazardAtZ } from './game/roadLayout';
 import {
   AI_COP_HEADSTART_SEC,
   COP_EMP_COOLDOWN_SEC,
   COP_PIT_RAM_COOLDOWN_SEC,
   COP_PIT_RAM_DURATION_SEC,
   PVP_COP_HEADSTART_SEC,
+  ROBBER_JAMMER_COOLDOWN_SEC,
+  ROBBER_JAMMER_DURATION_SEC,
+  ROBBER_SMOKE_COOLDOWN_SEC,
+  ROBBER_SMOKE_DURATION_SEC,
+  SPIKE_STRIP_HP_DAMAGE,
+  SPIKE_STRIP_PUNCTURE_SEC,
+  checkSpikeStripHit,
   computeCopRamHpDamage,
+  isPointInSmokeClouds,
   stepRobberPursuitHp,
 } from './game/pursuit';
+import {
+  TOLL_BARRIER_HEAT_GAIN,
+  TOLL_BARRIER_SPEED_DROP_KMH,
+  TOLL_OPEN_PASS_PTS,
+  TOLL_SMASH_STYLE_PTS,
+  applyHeartDamage,
+  checkTollBarrierCross,
+  clampMaxHearts,
+  getJctForkBranches,
+  isHeartsEligibleMode,
+  resolveJctForkBranch,
+} from './game/modes';
 import { createInitialScoringState, evaluateTrafficScoring } from './game/scoring';
 import { ShutoScene } from './game/ShutoScene';
 import {
-  preloadAllPopularGlbModels,
+  GlbModelKey,
+  evictUnusedGlbTemplates,
   preloadGlbCarModel,
   resolveGlbKeyForCar,
+  setProtectedGlbKeys,
 } from './game/glbCarLoader';
 import { SoundEngine } from './game/soundEngine';
 import {
@@ -44,6 +68,7 @@ import {
   CameraMode,
   CopsRobbersState,
   CrewModeState,
+  CrownTagState,
   DEFAULT_GRAPHICS_SETTINGS,
   DEFAULT_ROOM_SETTINGS,
   DEFAULT_TUNING_SLIDERS,
@@ -64,8 +89,11 @@ import {
   RoomSettings,
   RunSummary,
   ScorePopupEvent,
+  SmokeCloudZone,
+  SpikeStripHazard,
   SyncedNpcPacket,
   TrafficDensity,
+  WeatherPreset,
   createDefaultCustomization,
   laneToX,
 } from './game/types';
@@ -272,6 +300,7 @@ export default function App() {
   const initialRoomParam =
     initialParams?.get('room')?.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) || '';
 
+  const mobileDevice = useMobileDevice();
   const [phase, setPhase] = useState<GamePhase>(initialAutostart ? 'playing' : 'title');
   const [playerName, setPlayerName] = useState<string>(() =>
     loadSavedDriverName(Boolean(initialRoomParam))
@@ -299,7 +328,6 @@ export default function App() {
   const [graphics, setGraphics] = useState<GraphicsSettings>(() => loadSavedGraphics());
   const [cameraMode, setCameraMode] = useState<CameraMode>(initialCamMode);
   const [muted, setMuted] = useState<boolean>(false);
-  const [musicMuted, setMusicMuted] = useState<boolean>(false);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
   const [runSummary, setRunSummary] = useState<RunSummary | null>(null);
   const [publicOrigin, setPublicOrigin] = useState<string>(() =>
@@ -321,9 +349,9 @@ export default function App() {
   const bestScoreRef = useRef<number>(loadBestScore());
 
   const [hud, setHud] = useState<HudSnapshot>(() => ({
-    speedKmh: 182,
-    rpm: 6.2,
-    gear: 4,
+    speedKmh: initialAutostart ? 0 : 182,
+    rpm: initialAutostart ? 1.2 : 6.2,
+    gear: initialAutostart ? 1 : 4,
     nos: 55,
     maxNos: 100,
     isBoosting: false,
@@ -340,6 +368,12 @@ export default function App() {
     isDrafting: false,
     slipstreamCharge: 0,
     engineTemp: 82,
+    jammerCooldown: 0,
+    jammerActive: false,
+    smokeCooldown: 0,
+    smokeActive: false,
+    punctureTimer: 0,
+    smokeBlindTimer: 0,
     nosOverheated: false,
     turboBoostPsi: 0,
     empDisabledTimer: 0,
@@ -444,7 +478,17 @@ export default function App() {
   const pendingJoinStartRef = useRef<boolean>(false);
   const pendingCreateRoomRef = useRef<boolean>(false);
 
-  const playerStateRef = useRef(createInitialPlayerState());
+  const playerStateRef = useRef(
+    (() => {
+      const p = createInitialPlayerState();
+      if (initialAutostart) {
+        p.speedKmh = 0;
+        p.gear = 1;
+        p.rpm = 1.2;
+      }
+      return p;
+    })()
+  );
   const scoringStateRef = useRef(createInitialScoringState(loadBestScore()));
   const trafficStateRef = useRef(createTrafficState());
   const syncedTrafficRef = useRef<SyncedNpcPacket[]>([]);
@@ -453,17 +497,23 @@ export default function App() {
   const popupsRef = useRef<ScorePopupEvent[]>([]);
   const keysPressedRef = useRef<Set<string>>(new Set());
   const touchInputRef = useRef<{
+    throttle: boolean;
     left: boolean;
     right: boolean;
+    steerAxis: number;
     boost: boolean;
     brake: boolean;
     handbrake: boolean;
+    highBeams: boolean;
   }>({
+    throttle: false,
     left: false,
     right: false,
+    steerAxis: 0,
     boost: false,
     brake: false,
     handbrake: false,
+    highBeams: false,
   });
 
   const elapsedSecRef = useRef(0);
@@ -474,7 +524,8 @@ export default function App() {
   const hitstopRef = useRef(0);
   const speedTrapFlashRef = useRef(0);
   const lightningAlphaRef = useRef(0);
-  const nextLightningAtRef = useRef(5.5);
+  const nextLightningAtRef = useRef(roomSettings.weather === 'thunder_storm' ? 1.2 : 4.0);
+  const prevWeatherRef = useRef<WeatherPreset>(roomSettings.weather);
   const overtakenRivalsRef = useRef<Set<string>>(new Set());
   const selfIdRef = useRef('');
   const selfSlotRef = useRef(2);
@@ -494,6 +545,28 @@ export default function App() {
   const empPulseAlphaRef = useRef<number>(0);
   const isSpectatingRef = useRef<boolean>(false);
   const spectateTargetIdRef = useRef<string>('');
+  const activeMapIdRef = useRef<MapId>(roomSettings.mapId);
+  const activeForkBranchRef = useRef<{
+    side: 'left' | 'right';
+    leftMapId: MapId;
+    rightMapId: MapId;
+    leftLabel: string;
+    rightLabel: string;
+  } | null>(null);
+  const heartsRemainingRef = useRef<number>(clampMaxHearts(roomSettings.maxHearts ?? 3));
+  const heartDamageCooldownRef = useRef<number>(0);
+  const spikeStripsRef = useRef<SpikeStripHazard[]>([]);
+  const smokeCloudsRef = useRef<SmokeCloudZone[]>([]);
+  const crossedTollGatesRef = useRef<Set<string>>(new Set());
+  const crownTagRef = useRef<CrownTagState>({
+    holderId: '',
+    holderName: '',
+    tagCooldownSec: 0,
+    steals: 0,
+  });
+  const crownHoldSecRef = useRef<number>(0);
+  const crownStealsRef = useRef<number>(0);
+  const sceneRef = useRef<ShutoScene | null>(null);
 
   const copsRobbersRef = useRef<CopsRobbersState>({
     bustProgress: 0,
@@ -653,6 +726,7 @@ export default function App() {
 
   useEffect(() => {
     settingsRef.current = roomSettings;
+    activeMapIdRef.current = roomSettings.mapId;
     minimapDataRef.current.mapId = roomSettings.mapId;
     minimapDataRef.current.oncomingTraffic = roomSettings.oncomingTraffic;
     minimapDataRef.current.roadSplitsEnabled = roomSettings.roadSplitsEnabled;
@@ -679,24 +753,23 @@ export default function App() {
 
   useEffect(() => {
     garageOpenRef.current = garageOpen;
-    if (garageOpen) {
-      preloadAllPopularGlbModels();
-    }
   }, [garageOpen]);
 
   useEffect(() => {
-    const glbKey = resolveGlbKeyForCar(customization.model, playerRoleRef.current);
-    if (glbKey) {
-      preloadGlbCarModel(glbKey);
+    const activeKeys = new Set<GlbModelKey>();
+    const playerGlb = resolveGlbKeyForCar(customization.model, playerRoleRef.current);
+    if (playerGlb) {
+      activeKeys.add(playerGlb);
+      preloadGlbCarModel(playerGlb);
     }
+    for (const r of remoteRacersRef.current) {
+      if (r.inLobby) continue;
+      const rk = resolveGlbKeyForCar(r.carModel, r.role ?? 'racer', r.id);
+      if (rk) activeKeys.add(rk);
+    }
+    setProtectedGlbKeys(activeKeys);
+    evictUnusedGlbTemplates(activeKeys);
   }, [customization.model, playerRole]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      preloadAllPopularGlbModels();
-    }, 350);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   useEffect(() => {
     showroomAutoSpinRef.current = showroomAutoSpin;
@@ -785,12 +858,13 @@ export default function App() {
         p.speedKmh = Math.max(0, Math.min(280, spawnSpeedKmh));
         if (p.speedKmh < 10) {
           p.gear = 1;
-          p.rpm = 2.1;
+          p.rpm = 1.2;
         }
-      } else if (settingsRef.current.startType === 'standing') {
+      } else {
+        // Hold W / GAS to accelerate: live runs always start stationary at 0 MPH
         p.speedKmh = 0;
         p.gear = 1;
-        p.rpm = 2.1;
+        p.rpm = 1.2;
       }
       p.sirenOn = playerRoleRef.current === 'cop';
       playerStateRef.current = p;
@@ -857,12 +931,24 @@ export default function App() {
       heliSpotZRef.current = 0;
       heliLockPingAtRef.current = 0;
       empPulseAlphaRef.current = 0;
+      activeMapIdRef.current = settingsRef.current.mapId;
+      activeForkBranchRef.current = null;
+      heartsRemainingRef.current = clampMaxHearts(settingsRef.current.maxHearts ?? 3);
+      heartDamageCooldownRef.current = 0;
+      spikeStripsRef.current = [];
+      smokeCloudsRef.current = [];
+      crossedTollGatesRef.current.clear();
+      sceneRef.current?.clearSmashedTollGates();
+      crownTagRef.current = { holderId: '', holderName: '', tagCooldownSec: 0, steals: 0 };
+      crownHoldSecRef.current = 0;
+      crownStealsRef.current = 0;
       globalPausedRef.current = false;
       globalPausedByRef.current = '';
       setGlobalPaused(false);
       setGlobalPausedBy('');
       overtakenRivalsRef.current.clear();
       keysPressedRef.current.clear();
+      minimapDataRef.current.mapId = settingsRef.current.mapId;
       minimapDataRef.current.player = playerStateRef.current;
       minimapDataRef.current.npcs = trafficStateRef.current.npcs;
     },
@@ -1036,6 +1122,48 @@ export default function App() {
     scoringStateRef.current.bannerTimer = 1.6;
   }, []);
 
+  const triggerRobberJammer = useCallback(() => {
+    const mode = settingsRef.current.gameMode;
+    if (
+      (mode !== 'cops_robbers' && mode !== 'cops_robbers_pvp') ||
+      playerRoleRef.current !== 'robber' ||
+      isSpectatingRef.current
+    ) {
+      return;
+    }
+    const p = playerStateRef.current;
+    if (p.jammerCooldown > 0) return;
+    soundRef.current?.unlock();
+    p.jammerCooldown = ROBBER_JAMMER_COOLDOWN_SEC;
+    p.jammerTimer = ROBBER_JAMMER_DURATION_SEC;
+    soundRef.current?.playJammerPulse();
+    mpRef.current?.sendRobberAbility('jammer');
+    scoringStateRef.current.activeBannerTitle = 'RADAR JAMMER ACTIVE!';
+    scoringStateRef.current.activeBannerSub = `HELI LOCK BROKEN · RADAR HIDDEN (${ROBBER_JAMMER_DURATION_SEC}s)`;
+    scoringStateRef.current.bannerTimer = 1.8;
+  }, []);
+
+  const triggerRobberSmoke = useCallback(() => {
+    const mode = settingsRef.current.gameMode;
+    if (
+      (mode !== 'cops_robbers' && mode !== 'cops_robbers_pvp') ||
+      playerRoleRef.current !== 'robber' ||
+      isSpectatingRef.current
+    ) {
+      return;
+    }
+    const p = playerStateRef.current;
+    if (p.smokeCooldown > 0) return;
+    soundRef.current?.unlock();
+    p.smokeCooldown = ROBBER_SMOKE_COOLDOWN_SEC;
+    p.smokeTimer = ROBBER_SMOKE_DURATION_SEC;
+    soundRef.current?.playSmokeDeploy();
+    mpRef.current?.sendRobberAbility('smoke');
+    scoringStateRef.current.activeBannerTitle = 'SMOKE SCREEN DEPLOYED!';
+    scoringStateRef.current.activeBannerSub = 'BLINDING PURSUING UNITS BEHIND YOU';
+    scoringStateRef.current.bannerTimer = 1.8;
+  }, []);
+
   const handleToggleGlobalPause = useCallback(() => {
     if (!isHostRef.current || isSoloRoomRef.current) return;
     mpRef.current?.sendAdminGlobalPause(!globalPausedRef.current);
@@ -1114,6 +1242,8 @@ export default function App() {
         gameMode: settingsRef.current.gameMode,
         bustsCount: copsRobbersRef.current.busts,
         evasionsCount: copsRobbersRef.current.evasions,
+        crownHoldSec: Math.round(crownHoldSecRef.current),
+        crownSteals: crownStealsRef.current,
         outcome: opts?.outcome ?? 'complete',
         bustedByName: opts?.bustedByName,
       });
@@ -1249,15 +1379,6 @@ export default function App() {
     });
   }, []);
 
-  const toggleMusic = useCallback(() => {
-    soundRef.current?.unlock();
-    setMusicMuted((prev) => {
-      const next = !prev;
-      soundRef.current?.setMusicMuted(next);
-      return next;
-    });
-  }, []);
-
   const togglePause = useCallback(() => {
     setPhase((prev) => {
       if (prev === 'playing') {
@@ -1273,12 +1394,17 @@ export default function App() {
   }, []);
 
   const handleTouchInput = useCallback(
-    (key: 'left' | 'right' | 'boost' | 'brake' | 'handbrake', pressed: boolean) => {
+    (key: MobileTouchKey, pressed: boolean) => {
       soundRef.current?.unlock();
       touchInputRef.current[key] = pressed;
     },
     []
   );
+
+  const handleSteerAxis = useCallback((axis: number) => {
+    soundRef.current?.unlock();
+    touchInputRef.current.steerAxis = Math.max(-1, Math.min(1, axis));
+  }, []);
 
   // Unified Keyboard Input Hub
   useEffect(() => {
@@ -1311,10 +1437,6 @@ export default function App() {
 
       if (e.code === 'KeyM' && !e.repeat) {
         toggleMute();
-        return;
-      }
-      if (e.code === 'KeyN' && !e.repeat) {
-        toggleMusic();
         return;
       }
       if (e.code === 'KeyV' && !e.repeat) {
@@ -1360,6 +1482,22 @@ export default function App() {
           toggleSiren();
           return;
         }
+        if (e.code === 'Digit1' && !e.repeat) {
+          if (playerRoleRef.current === 'cop') {
+            triggerCopEmp();
+          } else {
+            triggerRobberJammer();
+          }
+          return;
+        }
+        if (e.code === 'Digit2' && !e.repeat) {
+          if (playerRoleRef.current === 'cop') {
+            triggerCopPitRam();
+          } else {
+            triggerRobberSmoke();
+          }
+          return;
+        }
         if (e.code === 'KeyE' && !e.repeat && playerRoleRef.current === 'cop') {
           triggerCopEmp();
           return;
@@ -1398,11 +1536,14 @@ export default function App() {
 
     const clearInputs = () => {
       keysPressedRef.current.clear();
+      touchInputRef.current.throttle = false;
       touchInputRef.current.left = false;
       touchInputRef.current.right = false;
+      touchInputRef.current.steerAxis = 0;
       touchInputRef.current.boost = false;
       touchInputRef.current.brake = false;
       touchInputRef.current.handbrake = false;
+      touchInputRef.current.highBeams = false;
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -1426,13 +1567,14 @@ export default function App() {
     startSoloGame,
     toggleCameraMode,
     toggleDrivetrain,
-    toggleMusic,
     toggleMute,
     togglePassiveMode,
     togglePause,
     toggleSiren,
     triggerCopEmp,
     triggerCopPitRam,
+    triggerRobberJammer,
+    triggerRobberSmoke,
   ]);
 
   // Mount Three.js scene, WebSocket multiplayer, Audio, and Main Simulation Loop ONCE
@@ -1466,6 +1608,7 @@ export default function App() {
       settingsRef.current.weather,
       graphicsRef.current.resolution
     );
+    sceneRef.current = scene;
 
     const mp = new MultiplayerClient({
       onConnectionChange: (connected) => {
@@ -1626,6 +1769,15 @@ export default function App() {
         if (meta.copPlayerName !== undefined) {
           copsRobbersRef.current.copPlayerName = meta.copPlayerName;
         }
+        if (meta.spikeStrips) {
+          spikeStripsRef.current = meta.spikeStrips;
+        }
+        if (meta.smokeClouds) {
+          smokeCloudsRef.current = meta.smokeClouds;
+        }
+        if (meta.crownTag) {
+          crownTagRef.current = meta.crownTag;
+        }
         if (meta.globalPaused !== globalPausedRef.current || meta.globalPausedBy !== globalPausedByRef.current) {
           globalPausedRef.current = Boolean(meta.globalPaused);
           globalPausedByRef.current = meta.globalPausedBy || '';
@@ -1644,12 +1796,22 @@ export default function App() {
                 : 'KEISHICHO INTERCEPTOR BUST!'
             : ev.kind === 'evade'
               ? 'OUTRAN KEISHICHO PATROL!'
-              : ev.kind === 'pvp_round_over'
-                ? 'NEW ROUND STARTING!'
-                : ev.kind === 'crew_crash'
-                  ? 'CREW MULTIPLIER RESET TO x1.0!'
-                  : 'EXPRESSWAY BROADCAST';
+              : ev.kind === 'crown_steal'
+                ? 'HOLD THE CROWN AT HIGH SPEED TO SCORE!'
+                : ev.kind === 'pvp_round_over'
+                  ? 'NEW ROUND STARTING!'
+                  : ev.kind === 'crew_crash'
+                    ? 'CREW MULTIPLIER RESET TO x1.0!'
+                    : 'EXPRESSWAY BROADCAST';
         scoringStateRef.current.bannerTimer = 2.8;
+
+        if (ev.kind === 'crown_steal') {
+          sound.playCrownSteal();
+          if (ev.newHolderId === selfIdRef.current) {
+            crownStealsRef.current += 1;
+            scoringStateRef.current.score += 650;
+          }
+        }
 
         if (ev.kind === 'bust') {
           const wasMeBusted = ev.robberId === selfIdRef.current;
@@ -1834,14 +1996,20 @@ export default function App() {
         elapsedSecRef.current += dt;
         traumaRef.current = Math.max(0, traumaRef.current - dt * 1.85);
         speedTrapFlashRef.current = Math.max(0, speedTrapFlashRef.current - dt * 2.8);
-        lightningAlphaRef.current = Math.max(0, lightningAlphaRef.current - dt * 2.2);
+        lightningAlphaRef.current = Math.max(0, lightningAlphaRef.current - dt * 1.38);
         empPulseAlphaRef.current = Math.max(0, empPulseAlphaRef.current - dt * 1.45);
 
-        // Thunder Storm lightning flashes + rumble
+        // Thunder Storm branching lightning strikes + 3D sky flash + thunder rumble
+        if (activeSettings.weather !== prevWeatherRef.current) {
+          prevWeatherRef.current = activeSettings.weather;
+          if (activeSettings.weather === 'thunder_storm') {
+            nextLightningAtRef.current = elapsedSecRef.current + 0.35;
+          }
+        }
         if (activeSettings.weather === 'thunder_storm') {
           if (elapsedSecRef.current >= nextLightningAtRef.current) {
-            lightningAlphaRef.current = 0.95;
-            nextLightningAtRef.current = elapsedSecRef.current + 5.5 + Math.random() * 8.5;
+            lightningAlphaRef.current = 1.0;
+            nextLightningAtRef.current = elapsedSecRef.current + 2.8 + Math.random() * 3.8;
             sound.playThunder();
           }
         }
@@ -1967,13 +2135,21 @@ export default function App() {
                   lookRight: false,
                 }
               : {
-                  throttle: keys.has('KeyW') || keys.has('ArrowUp'),
+                  throttle: keys.has('KeyW') || keys.has('ArrowUp') || touch.throttle,
                   brake: keys.has('KeyS') || keys.has('ArrowDown') || touch.brake,
                   left: keys.has('KeyA') || keys.has('ArrowLeft') || touch.left,
                   right: keys.has('KeyD') || keys.has('ArrowRight') || touch.right,
+                  steerAxis:
+                    Math.abs(touch.steerAxis) > 0.01 &&
+                    !keys.has('KeyA') &&
+                    !keys.has('KeyD') &&
+                    !keys.has('ArrowLeft') &&
+                    !keys.has('ArrowRight')
+                      ? touch.steerAxis
+                      : undefined,
                   boost: keys.has('ShiftLeft') || keys.has('ShiftRight') || touch.boost,
                   handbrake: keys.has('Space') || touch.handbrake,
-                  highBeams: keys.has('KeyF'),
+                  highBeams: keys.has('KeyF') || touch.highBeams,
                   lookLeft: keys.has('KeyQ'),
                   lookRight: keys.has('KeyE'),
                 };
@@ -1994,11 +2170,21 @@ export default function App() {
             constructionZonesEnabled: activeSettings.constructionZonesEnabled,
           };
 
+          const currentMapId = activeMapIdRef.current;
+          const prevPlayerZ = player.z;
+          heartDamageCooldownRef.current = Math.max(0, heartDamageCooldownRef.current - dt);
+
           updateSlipstreamDraft(player, traffic.npcs, remoteRacersRef.current, selfIdRef.current, dt);
-          const physRes = stepPlayerPhysics(player, input, dt, elapsedSecRef.current, true, {
+          const physRes = stepPlayerPhysics(
+            player,
+            input,
+            dt,
+            elapsedSecRef.current,
+            isMpPausedCruise || isSpectatingRef.current,
+            {
             physicsTier: activeSettings.physicsTier,
             drivetrain: activeBuild.drivetrain,
-            mapId: activeSettings.mapId,
+            mapId: currentMapId,
             antiCheeseShoulder: activeSettings.antiCheeseShoulder,
             carModel: activeBuild.model,
             tuning: activeBuild.tuning,
@@ -2026,7 +2212,7 @@ export default function App() {
               syncedTrafficRef.current,
               dt,
               packetAgeSec,
-              activeSettings.mapId
+              currentMapId
             );
           } else {
             const localSirenSources: Array<{ x: number; z: number }> = [];
@@ -2048,7 +2234,7 @@ export default function App() {
               player.x,
               player.highBeamsOn,
               {
-                mapId: activeSettings.mapId,
+                mapId: currentMapId,
                 trafficPreset: activeSettings.trafficPreset,
                 trafficSpeed: activeSettings.trafficSpeed,
                 oncomingTraffic: activeSettings.oncomingTraffic,
@@ -2060,8 +2246,10 @@ export default function App() {
             yieldedNpcs = trafficRes.yieldedNpcs;
           }
 
-          // Keep minimap NPC list & hazard layout synced in real time
+          // Keep minimap NPC list, active branched map, cop role & hazard layout synced in real time
           minimapDataRef.current.npcs = traffic.npcs;
+          minimapDataRef.current.mapId = currentMapId;
+          minimapDataRef.current.viewerRole = playerRoleRef.current;
           minimapDataRef.current.oncomingTraffic = activeSettings.oncomingTraffic;
           minimapDataRef.current.roadSplitsEnabled = activeSettings.roadSplitsEnabled;
           minimapDataRef.current.constructionZonesEnabled = activeSettings.constructionZonesEnabled;
@@ -2087,7 +2275,7 @@ export default function App() {
             : resolveSolidCollisions(
                 player,
                 traffic.npcs,
-                activeSettings.mapId,
+                currentMapId,
                 activeSettings.oncomingTraffic,
                 playerPerf.ramMass,
                 activeHazardOpts
@@ -2125,7 +2313,7 @@ export default function App() {
               alignedRivals,
               selfIdRef.current,
               ramMassEffective,
-              activeSettings.mapId,
+              currentMapId,
               activeSettings.oncomingTraffic,
               traffic.npcs,
               activeHazardOpts
@@ -2212,6 +2400,157 @@ export default function App() {
           if (scoreRes.speedTrapFlash) {
             speedTrapFlashRef.current = 1.0;
             sound.playSpeedTrapShutter();
+          }
+
+          // Breakaway ETC Toll Gates (smash closed barrier arms for dramatic shatter + instant Heat, or thread open green ETC!)
+          if (!isSpectatingRef.current && !player.passiveMode) {
+            const tollRes = checkTollBarrierCross(
+              prevPlayerZ,
+              player.z,
+              player.x,
+              currentMapId,
+              crossedTollGatesRef.current
+            );
+            if (tollRes?.smashed) {
+              scene.triggerTollBarrierSmash(tollRes.gateZ, tollRes.lane, currentMapId);
+              sound.playTollBarrierSmash();
+              player.speedKmh = Math.max(70, player.speedKmh - TOLL_BARRIER_SPEED_DROP_KMH);
+              traumaRef.current = Math.min(1, traumaRef.current + 0.45);
+              scoring.score += TOLL_SMASH_STYLE_PTS;
+              if (isAnyCr) {
+                mp.sendTollSmash(TOLL_BARRIER_HEAT_GAIN);
+              }
+              scoring.activeBannerTitle = `ETC BARRIER SHATTERED! +${TOLL_SMASH_STYLE_PTS}`;
+              scoring.activeBannerSub = isAnyCr
+                ? `INSTANT HEAT +${TOLL_BARRIER_HEAT_GAIN}! KEISHICHO ALERTED!`
+                : 'DRAMATIC TOLL GATE SMASH';
+              scoring.bannerTimer = 1.9;
+            } else if (tollRes?.passedOpen) {
+              scoring.score += TOLL_OPEN_PASS_PTS;
+              sound.playCloseCall(scoring.combo, false);
+              scoring.lastEventId += 1;
+              scoreRes.events.push({
+                id: scoring.lastEventId,
+                kind: 'lane_cut',
+                label: `+${TOLL_OPEN_PASS_PTS} CLEAN ETC`,
+                sublabel: 'OPEN GATE THREAD',
+                points: TOLL_OPEN_PASS_PTS,
+                worldX: player.x,
+                worldZ: player.z + 5,
+                createdAt: elapsedSecRef.current,
+                accentColor: '#4ade80',
+              });
+            }
+          }
+
+          // 4-5★ Police Spike Strips collision check (robbers only)
+          if (
+            isAnyCr &&
+            playerRoleRef.current === 'robber' &&
+            !player.passiveMode &&
+            !isSpectatingRef.current &&
+            spikeStripsRef.current.length > 0
+          ) {
+            const hitStrip = checkSpikeStripHit(prevPlayerZ, player.z, player.x, spikeStripsRef.current);
+            if (hitStrip) {
+              hitStrip.triggered = true;
+              player.punctureTimer = SPIKE_STRIP_PUNCTURE_SEC;
+              player.isBoosting = false;
+              player.speedKmh = Math.max(85, player.speedKmh - 36);
+              traumaRef.current = 0.85;
+              sound.playTireBlowout();
+              mp.sendSpikeHit(hitStrip.id);
+              if (!wsConnectedRef.current) {
+                copsRobbersRef.current.robberHp = Math.max(
+                  0,
+                  copsRobbersRef.current.robberHp - SPIKE_STRIP_HP_DAMAGE
+                );
+              }
+              scoring.activeBannerTitle = 'SPIKE STRIP HIT! TIRES PUNCTURED!';
+              scoring.activeBannerSub = `SPEED REDUCED & NOS LOCKED (${SPIKE_STRIP_PUNCTURE_SEC}s)`;
+              scoring.bannerTimer = 2.4;
+            }
+          }
+
+          // PvP Cop driving through Robber Smoke Screen gets blinded/slowed briefly
+          if (
+            isAnyCr &&
+            playerRoleRef.current === 'cop' &&
+            !isSpectatingRef.current &&
+            smokeCloudsRef.current.length > 0 &&
+            isPointInSmokeClouds(player.x, player.z, selfIdRef.current, smokeCloudsRef.current)
+          ) {
+            player.smokeBlindTimer = Math.max(player.smokeBlindTimer, 2.0);
+          }
+
+          // Interactive JCT Fork Branching (choosing Left vs Right at highway split switches district mid-run!)
+          if (activeSettings.roadSplitsEnabled !== false && activeSettings.jctBranchingEnabled !== false) {
+            const forkNow = getRoadHazardAtZ(player.z, currentMapId, activeHazardOpts).fork;
+            if (forkNow?.active) {
+              const branches = getJctForkBranches(currentMapId);
+              activeForkBranchRef.current = {
+                side: player.x < 0 ? 'left' : 'right',
+                leftMapId: branches.leftMap,
+                rightMapId: branches.rightMap,
+                leftLabel: branches.leftLabel,
+                rightLabel: branches.rightLabel,
+              };
+            } else if (activeForkBranchRef.current) {
+              const chosen = activeForkBranchRef.current;
+              activeForkBranchRef.current = null;
+              const nextMapId = resolveJctForkBranch(chosen.side === 'left' ? -4 : 4, {
+                leftMap: chosen.leftMapId,
+                rightMap: chosen.rightMapId,
+                leftLabel: chosen.leftLabel,
+                rightLabel: chosen.rightLabel,
+              });
+              if (nextMapId !== currentMapId) {
+                activeMapIdRef.current = nextMapId;
+                minimapDataRef.current.mapId = nextMapId;
+                sound.playLaneCut(scoring.combo);
+                scoring.activeBannerTitle = `ROUTED TO: ${MAP_PRESETS[nextMapId].label.toUpperCase()}`;
+                scoring.activeBannerSub = `${chosen.side === 'left' ? 'LEFT' : 'RIGHT'} JCT BRANCH TAKEN`;
+                scoring.bannerTimer = 2.4;
+              }
+            }
+          } else {
+            activeForkBranchRef.current = null;
+          }
+
+          // Crown Tag mode: track player's crown hold time + offline score accumulation
+          if (activeSettings.gameMode === 'crown_tag' && crownTagRef.current.holderId === selfIdRef.current) {
+            crownHoldSecRef.current += dt;
+          }
+
+          // Hearts Modifier (strictly Normal Runs only — deduct 1 heart on solid car or pillar crash!)
+          const heartsActiveNow =
+            Boolean(activeSettings.heartsEnabled) && isHeartsEligibleMode(activeSettings.gameMode);
+          if (
+            heartsActiveNow &&
+            !player.passiveMode &&
+            !isSpectatingRef.current &&
+            (Boolean(scoreRes.collidedNpc) || physRes.hitPillar)
+          ) {
+            const hRes = applyHeartDamage(
+              heartsRemainingRef.current,
+              heartDamageCooldownRef.current
+            );
+            if (hRes.lostHeart) {
+              heartsRemainingRef.current = hRes.heartsRemaining;
+              heartDamageCooldownRef.current = hRes.nextCooldownSec;
+              sound.playHeartLoss();
+              const maxH = clampMaxHearts(activeSettings.maxHearts ?? 3);
+              if (hRes.wrecked) {
+                scoring.activeBannerTitle = 'OUT OF HEARTS — CAR WRECKED!';
+                scoring.activeBannerSub = 'RUN TERMINATED';
+                scoring.bannerTimer = 2.2;
+                finishRun({ outcome: 'wrecked' });
+              } else {
+                scoring.activeBannerTitle = `HEART LOST! (${hRes.heartsRemaining}/${maxH} LEFT)`;
+                scoring.activeBannerSub = 'AVOID SOLID COLLISIONS!';
+                scoring.bannerTimer = 1.8;
+              }
+            }
           }
 
           // Cops & Robbers Pursuit Meter & Robber HP Tracking (Server-synced when WS connected, full fallback offline)
@@ -2467,7 +2806,8 @@ export default function App() {
             : 0;
 
       const focusRoadZ = spectateTarget ? spectateTarget.z : player.z;
-      const currentRoadInfo = getRoadBoundsAtZ(focusRoadZ, activeSettings.mapId, {
+      const renderMapId = activeMapIdRef.current;
+      const currentRoadInfo = getRoadBoundsAtZ(focusRoadZ, renderMapId, {
         roadSplitsEnabled: activeSettings.roadSplitsEnabled,
         constructionZonesEnabled: activeSettings.constructionZonesEnabled,
       });
@@ -2482,9 +2822,10 @@ export default function App() {
           playerCarModel: activeBuild.model,
           playerCustomization: activeBuild,
           playerRole: inShowroom ? 'racer' : playerRoleRef.current,
-          mapId: activeSettings.mapId,
+          mapId: renderMapId,
           oncomingTraffic: activeSettings.oncomingTraffic,
           roadSplitsEnabled: activeSettings.roadSplitsEnabled,
+          jctBranchingEnabled: activeSettings.jctBranchingEnabled,
           constructionZonesEnabled: activeSettings.constructionZonesEnabled,
           rideHeightOffset,
           cameraMode: cameraModeRef.current,
@@ -2509,13 +2850,17 @@ export default function App() {
           heliSpotZ: heliSpotZRef.current,
           empPulseAlpha: empPulseAlphaRef.current,
           pitRamActive: player.pitRamTimer > 0,
+          spikeStrips: spikeStripsRef.current,
+          smokeClouds: smokeCloudsRef.current,
+          crownHolderId:
+            activeSettings.gameMode === 'crown_tag' ? crownTagRef.current.holderId : '',
           spectateTarget,
         },
         isSimFrozen ? 0 : dt
       );
 
-      // Push throttled HUD snapshot (~12Hz)
-      if (now - lastHudPush >= 80) {
+      // Push throttled HUD snapshot (~12Hz, skip redundant React re-renders while in Garage Showroom or solo pause)
+      if (now - lastHudPush >= 85 && !inShowroom && !isSimFrozen) {
         lastHudPush = now;
         const lb = buildLeaderboard();
         if (scoring.bestScore > bestScoreRef.current) {
@@ -2563,6 +2908,41 @@ export default function App() {
           empCooldown: Math.round(player.empCooldown * 10) / 10,
           pitRamCooldown: Math.round(player.pitRamCooldown * 10) / 10,
           pitRamActive: player.pitRamTimer > 0,
+          jammerCooldown: Math.round(player.jammerCooldown * 10) / 10,
+          jammerActive: player.jammerTimer > 0,
+          smokeCooldown: Math.round(player.smokeCooldown * 10) / 10,
+          smokeActive: player.smokeTimer > 0,
+          punctureTimer: Math.round(player.punctureTimer * 10) / 10,
+          smokeBlindTimer: Math.round(player.smokeBlindTimer * 10) / 10,
+          heartsActive:
+            Boolean(activeSettings.heartsEnabled) && isHeartsEligibleMode(activeSettings.gameMode),
+          heartsRemaining: heartsRemainingRef.current,
+          maxHearts: clampMaxHearts(activeSettings.maxHearts ?? 3),
+          activeMapId: renderMapId,
+          forkBranchPrompt:
+            activeSettings.roadSplitsEnabled !== false &&
+            activeSettings.jctBranchingEnabled !== false
+              ? (() => {
+                  const hazAhead =
+                    getRoadHazardAtZ(player.z, renderMapId, {
+                      roadSplitsEnabled: activeSettings.roadSplitsEnabled,
+                      constructionZonesEnabled: activeSettings.constructionZonesEnabled,
+                    }).fork ||
+                    getRoadHazardAtZ(player.z + 95, renderMapId, {
+                      roadSplitsEnabled: activeSettings.roadSplitsEnabled,
+                      constructionZonesEnabled: activeSettings.constructionZonesEnabled,
+                    }).fork;
+                  if (!hazAhead?.active) return null;
+                  const b = getJctForkBranches(renderMapId);
+                  return {
+                    leftLabel: b.leftLabel,
+                    rightLabel: b.rightLabel,
+                    activeSide: player.x < 0 ? ('left' as const) : ('right' as const),
+                  };
+                })()
+              : null,
+          crownTag:
+            activeSettings.gameMode === 'crown_tag' ? { ...crownTagRef.current } : undefined,
           cleanStreakSec: player.cleanStreakSec,
           flowTier: player.flowTier,
           flowProgress: player.flowProgress,
@@ -2637,6 +3017,7 @@ export default function App() {
       mp.disconnect();
       sound.dispose();
       scene.dispose();
+      sceneRef.current = null;
     };
   }, [buildLeaderboard, finishRun, launchPlaying]);
 
@@ -2664,7 +3045,11 @@ export default function App() {
   };
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-[#070b14]">
+    <main
+      className="relative w-screen h-screen overflow-hidden bg-[#070b14]"
+      data-mobile-mode={mobileDevice.isMobile ? 'true' : 'false'}
+      data-lightning-active={hud.weather === 'thunder_storm' ? 'storm' : 'none'}
+    >
       {/* Isolated WebGL retro pixel-art viewport (interactive 360° drag orbit in Garage Showroom!) */}
       <div
         ref={webglMountRef}
@@ -2701,6 +3086,8 @@ export default function App() {
           connectedCount={hud.connectedCount}
           publicOrigin={publicOrigin}
           tunnelStarting={tunnelStarting}
+          isMobile={mobileDevice.isMobile}
+          isCompactLandscape={mobileDevice.isCompactLandscape}
           onStartOnlineTunnel={startOnlineTunnelFromHome}
           onOpenCreateLobby={handleOpenCreateLobby}
           onOpenJoinLobby={handleOpenJoinLobby}
@@ -2799,9 +3186,10 @@ export default function App() {
           hud={hud}
           minimapRef={minimapDataRef}
           muted={muted}
-          musicMuted={musicMuted}
+          isMobile={mobileDevice.isMobile}
+          isPortrait={mobileDevice.isPortrait}
+          isCompactLandscape={mobileDevice.isCompactLandscape}
           onToggleMute={toggleMute}
-          onToggleMusic={toggleMusic}
           onTogglePause={togglePause}
           onCycleWeather={cycleWeather}
           onCycleDensity={cycleDensity}
@@ -2815,8 +3203,11 @@ export default function App() {
           onTeleportToPack={handleTeleportToPack}
           onTriggerEmp={triggerCopEmp}
           onTriggerPitRam={triggerCopPitRam}
+          onTriggerJammer={triggerRobberJammer}
+          onTriggerSmoke={triggerRobberSmoke}
           onCycleSpectator={handleCycleSpectator}
           onTouchInput={handleTouchInput}
+          onSteerAxis={handleSteerAxis}
         />
       )}
 
@@ -2830,11 +3221,9 @@ export default function App() {
           globalPaused={globalPaused}
           globalPausedBy={globalPausedBy}
           graphics={graphics}
-          musicMuted={musicMuted}
           underglowEnabled={customization.underglowHex !== 'none'}
           onToggleUnderglow={toggleUnderglow}
           onGraphicsChange={handleGraphicsPatch}
-          onToggleMusic={toggleMusic}
           onToggleGlobalPause={handleToggleGlobalPause}
           onAdminReturnLobby={handleAdminReturnLobby}
           onPlayerReturnLobby={handlePlayerReturnLobby}

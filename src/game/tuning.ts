@@ -49,13 +49,13 @@ export const ENGINE_OPTIONS: TuningPartOption<CarTuningConfig['engine']>[] = [
     brakeMult: 0,
     slipRiskDelta: 0.06,
     massDelta: 0,
-    nosGainMult: 0.04,
+    nosGainMult: 0.02,
   },
   {
     id: 'twin_turbo',
     label: 'TWIN TURBO KIT',
     pros: '+10 MPH top speed, +16% accel',
-    cons: '-9% grip, heavier nose & higher wheel-slip',
+    cons: '-9% grip, heavier nose, higher NOS heat & wheel-slip',
     topSpeedDelta: 16,
     accelMult: 0.16,
     handlingMult: -0.06,
@@ -63,13 +63,13 @@ export const ENGINE_OPTIONS: TuningPartOption<CarTuningConfig['engine']>[] = [
     brakeMult: -0.04,
     slipRiskDelta: 0.14,
     massDelta: 0.04,
-    nosGainMult: 0.08,
+    nosGainMult: 0.04,
   },
   {
     id: 'wangan_build',
     label: 'WANGAN 800HP',
     pros: '+15 MPH top speed, +22% accel',
-    cons: '-15% grip, slower turn-in, heavy braking slip',
+    cons: '-15% grip, slower turn-in, heavy braking slip & NOS heat',
     topSpeedDelta: 24,
     accelMult: 0.22,
     handlingMult: -0.11,
@@ -77,7 +77,7 @@ export const ENGINE_OPTIONS: TuningPartOption<CarTuningConfig['engine']>[] = [
     brakeMult: -0.08,
     slipRiskDelta: 0.24,
     massDelta: 0.06,
-    nosGainMult: 0.12,
+    nosGainMult: 0.05,
   },
 ];
 
@@ -122,7 +122,7 @@ export const SUSPENSION_OPTIONS: TuningPartOption<CarTuningConfig['suspension']>
     brakeMult: 0.06,
     slipRiskDelta: 0.16,
     massDelta: -0.03,
-    nosGainMult: 0.04,
+    nosGainMult: 0.02,
   },
 ];
 
@@ -158,7 +158,7 @@ export const TIRE_OPTIONS: TuningPartOption<CarTuningConfig['tires']>[] = [
   {
     id: 'drift_spec',
     label: 'DRIFT COMPOUND',
-    pros: '+18% NOS recharge, wider diagonal slide angles',
+    pros: '+10% NOS recharge, wider diagonal slide angles',
     cons: '-14% grip, easily slips under heavy braking',
     topSpeedDelta: 3,
     accelMult: -0.02,
@@ -167,7 +167,7 @@ export const TIRE_OPTIONS: TuningPartOption<CarTuningConfig['tires']>[] = [
     brakeMult: -0.10,
     slipRiskDelta: 0.26,
     massDelta: 0,
-    nosGainMult: 0.18,
+    nosGainMult: 0.10,
   },
 ];
 
@@ -288,7 +288,7 @@ export const WEIGHT_OPTIONS: TuningPartOption<CarTuningConfig['weight']>[] = [
     brakeMult: 0.06,
     slipRiskDelta: 0.04,
     massDelta: -0.12,
-    nosGainMult: 0.04,
+    nosGainMult: 0.02,
   },
   {
     id: 'carbon_shell',
@@ -302,7 +302,7 @@ export const WEIGHT_OPTIONS: TuningPartOption<CarTuningConfig['weight']>[] = [
     brakeMult: 0.10,
     slipRiskDelta: 0.10,
     massDelta: -0.24,
-    nosGainMult: 0.08,
+    nosGainMult: 0.04,
   },
 ];
 
@@ -318,6 +318,8 @@ export interface ComputedCarPerformance {
   slipSensitivity: number; // 0.10..1.0 (higher = easier to trigger tire slip when braking hard)
   ramMass: number; // 0.65..1.35 (higher = harder to push around in PvP/bot ramming)
   nosGainMult: number;
+  nosDrainMult: number; // higher-power tunes consume NOS faster so upgrades aren't OP
+  nosHeatMult: number; // higher-power tunes generate more engine heat under NOS
   // 0..100 UI estimation ratings + delta vs stock!
   ratings: {
     topSpeed: number;
@@ -410,7 +412,7 @@ export function computeCarPerformance(
     const driveGripMod = dtMode === 'AWD' ? 0.13 : -0.07;
     const driveAccelMod = dtMode === 'AWD' ? 0.09 : -0.03;
     const driveSlipMod = dtMode === 'RWD' ? 0.14 : -0.10;
-    const driveNosMod = dtMode === 'RWD' ? 0.10 : 0.0;
+    const driveNosMod = dtMode === 'RWD' ? 0.05 : 0.0;
 
     const sliderTopSpeedDelta = -fdN * 12 - aeroN * 10 - Math.max(0, rideN) * 2;
     const sliderAccelDelta = fdN * 0.14 - Math.max(0, aeroN) * 0.03;
@@ -419,7 +421,7 @@ export function computeCarPerformance(
     const sliderBrakeDelta = brkN * 0.18 + aeroN * 0.04;
     const sliderSlipDelta =
       suspN * 0.07 + brkN * 0.11 + diffN * 0.14 - aeroN * 0.08 + (rideN < -0.4 ? 0.05 : 0);
-    const sliderNosDelta = Math.max(0, diffN) * 0.12;
+    const sliderNosDelta = Math.max(0, diffN) * 0.06;
 
     const topSpeedDelta =
       eng.topSpeedDelta +
@@ -434,7 +436,9 @@ export function computeCarPerformance(
       235,
       Math.min(308, chassisBase.topSpeed + driveTopMod + topSpeedDelta)
     );
-    const boostTopSpeedKmh = Math.min(356, effectiveTopSpeedKmh + 52);
+    // Balanced NOS speed ceiling: diminishing boost delta on already-high-power tunes so upgraded NOS stays fair!
+    const balancedBoostBonus = Math.max(22, Math.round(35 - Math.max(0, effectiveTopSpeedKmh - 266) * 0.32));
+    const boostTopSpeedKmh = Math.min(334, effectiveTopSpeedKmh + balancedBoostBonus);
 
     const accelMult = Math.max(
       0.78,
@@ -531,7 +535,7 @@ export function computeCarPerformance(
     const nosGainMult = Math.max(
       0.85,
       Math.min(
-        1.48,
+        1.22,
         1.0 +
           driveNosMod +
           eng.nosGainMult +
@@ -543,6 +547,23 @@ export function computeCarPerformance(
           sliderNosDelta
       )
     );
+
+    const nosDrainMult =
+      t.engine === 'wangan_build'
+        ? 1.24
+        : t.engine === 'twin_turbo'
+          ? 1.14
+          : t.engine === 'street_ecu'
+            ? 1.06
+            : 1.0;
+    const nosHeatMult =
+      t.engine === 'wangan_build'
+        ? 1.28
+        : t.engine === 'twin_turbo'
+          ? 1.16
+          : t.engine === 'street_ecu'
+            ? 1.07
+            : 1.0;
 
     const toRating = (val: number, min: number, max: number) =>
       Math.round(Math.max(10, Math.min(100, ((val - min) / (max - min)) * 100)));
@@ -559,6 +580,8 @@ export function computeCarPerformance(
       slipSensitivity,
       ramMass,
       nosGainMult,
+      nosDrainMult,
+      nosHeatMult,
       ratings: {
         topSpeed: toRating(effectiveTopSpeedKmh, 232, 310),
         accel: toRating(accelMult, 0.76, 1.48),

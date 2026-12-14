@@ -1,17 +1,20 @@
 import {
   CrewModeState,
+  CrownTagState,
   PlayerCarCustomization,
   PlayerCarModel,
   PlayerRole,
   RemoteRacerState,
   RoomSettings,
+  SmokeCloudZone,
+  SpikeStripHazard,
   SyncedNpcPacket,
   TrafficDensity,
   WeatherPreset,
 } from './types';
 
 export interface RoomEventMessage {
-  kind: 'bust' | 'evade' | 'crew_crash' | 'pvp_round_over' | 'info';
+  kind: 'bust' | 'evade' | 'crew_crash' | 'pvp_round_over' | 'crown_steal' | 'info';
   message: string;
   mode?: string;
   convertedToCop?: boolean;
@@ -21,6 +24,9 @@ export interface RoomEventMessage {
   copName?: string;
   robberId?: string;
   robberName?: string;
+  newHolderId?: string;
+  newHolderName?: string;
+  prevHolderName?: string;
   winner?: 'cops' | 'robbers';
 }
 
@@ -55,6 +61,9 @@ export interface MultiplayerCallbacks {
     heliActive: boolean;
     heliSpotX: number;
     heliSpotZ: number;
+    spikeStrips?: SpikeStripHazard[];
+    smokeClouds?: SmokeCloudZone[];
+    crownTag?: CrownTagState;
     crewState: CrewModeState;
   }) => void;
   onRoomLaunch?: (info: {
@@ -389,6 +398,9 @@ export class MultiplayerClient {
                 heliActive: Boolean(msg.heliActive),
                 heliSpotX: Number(msg.heliSpotX || 0),
                 heliSpotZ: Number(msg.heliSpotZ || 0),
+                spikeStrips: Array.isArray(msg.spikeStrips) ? (msg.spikeStrips as SpikeStripHazard[]) : undefined,
+                smokeClouds: Array.isArray(msg.smokeClouds) ? (msg.smokeClouds as SmokeCloudZone[]) : undefined,
+                crownTag: msg.crownTag ? (msg.crownTag as CrownTagState) : undefined,
                 crewState: (msg.crewState as CrewModeState) ?? {
                   crewScore: 0,
                   crewCombo: 1.0,
@@ -562,6 +574,21 @@ export class MultiplayerClient {
   public sendCopAbility(ability: 'emp' | 'pit_ram'): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({ type: 'cop:ability', ability }));
+  }
+
+  public sendRobberAbility(ability: 'jammer' | 'smoke'): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'robber:ability', ability }));
+  }
+
+  public sendTollSmash(heatBoost: number): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'toll:smash', heatBoost }));
+  }
+
+  public sendSpikeHit(stripId: number): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'spike:hit', stripId }));
   }
 
   public sendTeleportToPack(): void {

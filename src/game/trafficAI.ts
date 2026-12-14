@@ -129,6 +129,8 @@ export interface TrafficManagerState {
   lastSpawnZ: number;
   wavePhase: number;
   nextSpawnCursorZ: number;
+  /** Shifting open weave lane so traffic pockets form dynamic diagonal S-chicanes instead of obvious straight runways! */
+  openWeaveLane?: number;
 }
 
 export function createTrafficState(): TrafficManagerState {
@@ -138,6 +140,7 @@ export function createTrafficState(): TrafficManagerState {
     lastSpawnZ: 0,
     wavePhase: 0,
     nextSpawnCursorZ: 90,
+    openWeaveLane: 2,
   };
 }
 
@@ -690,46 +693,106 @@ export function stepTrafficAI(
         spawnZ += 16;
         continue;
       }
-      const candidateLane = openLanes[Math.floor(rand() * openLanes.length)];
 
-      if (
-        !isInsideAnyHumanFrontWindow(spawnZ, rawAnchors) &&
-        !hasUnpassableWallRisk(traffic.npcs, candidateLane, spawnZ, minLane, maxLane) &&
-        isLaneClearAtZ(traffic.npcs, candidateLane, spawnZ, 21)
-      ) {
-        spawnNpcAt(traffic, candidateLane, spawnZ, undefined, rand, mapId, speedPreset, hazardOpts);
-        aheadCount++;
+      // Shift the reserved weave gap lane diagonally (±1..2 lanes) per pocket so the open path
+      // never stays an obvious straight runway, yet ALWAYS remains 100% passable!
+      const prevOpen = traffic.openWeaveLane ?? openLanes[Math.floor(openLanes.length * 0.5)];
+      const stepMag = rand() < 0.65 ? 1 : 2;
+      const stepDir =
+        prevOpen <= openLanes[0]
+          ? 1
+          : prevOpen >= openLanes[openLanes.length - 1]
+            ? -1
+            : rand() < 0.5
+              ? -1
+              : 1;
+      const desiredOpen = prevOpen + stepDir * stepMag;
+      let reservedGapLane = openLanes[0];
+      let bestDist = Infinity;
+      for (let oi = 0; oi < openLanes.length; oi++) {
+        const d = Math.abs(openLanes[oi] - desiredOpen);
+        if (d < bestDist) {
+          bestDist = d;
+          reservedGapLane = openLanes[oi];
+        }
+      }
+      traffic.openWeaveLane = reservedGapLane;
 
+      // Candidate lanes for this chicane pocket exclude the reserved weave lane when >= 2 lanes exist
+      const fillCandidates =
+        openLanes.length > 1 ? openLanes.filter((l) => l !== reservedGapLane) : openLanes;
+      // Fisher-Yates shuffle fillCandidates for organic lane mixes
+      for (let fi = fillCandidates.length - 1; fi > 0; fi--) {
+        const fj = Math.floor(rand() * (fi + 1));
+        const tmp = fillCandidates[fi];
+        fillCandidates[fi] = fillCandidates[fj];
+        fillCandidates[fj] = tmp;
+      }
+
+      // Density-scaled pocket tightness:
+      // - light: 1-2 cars (forgiving open highway)
+      // - normal: 2 cars with occasional 3-car chicane
+      // - adaptive / rush_hour: 2-3 tight staggered cars forming dynamic S-weaves
+      // - midnight_jam / dense preset: up to 3-4 staggered cars leaving 1 shifting needle gap!
+      const chicaneRoll = rand();
+      const maxPocketCars = Math.max(
+        1,
+        Math.min(
+          fillCandidates.length,
+          density === 'light'
+            ? chicaneRoll < 0.25
+              ? 2
+              : 1
+            : density === 'normal'
+              ? chicaneRoll < 0.45
+                ? 2
+                : chicaneRoll < 0.62
+                  ? 3
+                  : 1
+              : density === 'midnight_jam' || preset === 'dense'
+                ? chicaneRoll < 0.55
+                  ? 4
+                  : chicaneRoll < 0.88
+                    ? 3
+                    : 2
+                : chicaneRoll < 0.42
+                  ? 3
+                  : chicaneRoll < 0.80
+                    ? 2
+                    : 1
+        )
+      );
+
+      // Tighten longitudinal anti-wall guard slightly on denser presets (still >=16.5m so 15m wall-check always passes!)
+      const wallWindowZ = density === 'light' ? 20 : density === 'normal' ? 18 : 16.5;
+      const sameLaneClearZ = density === 'light' ? 24 : density === 'midnight_jam' ? 17 : 19;
+
+      for (let pi = 0; pi < maxPocketCars; pi++) {
+        if (aheadCount >= perClusterTarget || traffic.npcs.length >= dynamicMaxNpcs) break;
+        const lane = fillCandidates[pi];
+        // Organic longitudinal stagger inside the pocket so adjacent cars form tight diagonal slots rather than flat walls
+        const staggerZ = pi === 0 ? 0 : (pi % 2 === 1 ? 1 : -1) * (3.5 + rand() * 7.5);
+        const carZ = spawnZ + staggerZ;
         if (
-          rand() < profile.clusterChance * Math.min(1.2, scale) &&
-          aheadCount < perClusterTarget &&
-          traffic.npcs.length < dynamicMaxNpcs &&
-          openLanes.length > 1
+          !isLaneBlockedByRoadHazard(lane, carZ, 165, mapId, hazardOpts) &&
+          !isInsideAnyHumanFrontWindow(carZ, rawAnchors) &&
+          !hasUnpassableWallRisk(traffic.npcs, lane, carZ, minLane, maxLane, undefined, wallWindowZ) &&
+          isLaneClearAtZ(traffic.npcs, lane, carZ, sameLaneClearZ)
         ) {
-          const companionLane = openLanes[Math.floor(rand() * openLanes.length)];
-          const companionZ = spawnZ + (rand() < 0.45 ? 8 + rand() * 9 : 17 + rand() * 19);
-          if (
-            companionLane !== candidateLane &&
-            !isLaneBlockedByRoadHazard(companionLane, companionZ, 165, mapId, hazardOpts) &&
-            !isInsideAnyHumanFrontWindow(companionZ, rawAnchors) &&
-            !hasUnpassableWallRisk(traffic.npcs, companionLane, companionZ, minLane, maxLane) &&
-            isLaneClearAtZ(traffic.npcs, companionLane, companionZ, 19)
-          ) {
-            spawnNpcAt(traffic, companionLane, companionZ, undefined, rand, mapId, speedPreset, hazardOpts);
-            aheadCount++;
-          }
+          spawnNpcAt(traffic, lane, carZ, undefined, rand, mapId, speedPreset, hazardOpts);
+          aheadCount++;
         }
       }
 
       const spacingRoll = rand();
       const baseGap =
-        spacingRoll < 0.22
-          ? 36 + rand() * 34
-          : spacingRoll < 0.52
-            ? 14 + rand() * 11
+        spacingRoll < 0.18
+          ? 34 + rand() * 28
+          : spacingRoll < 0.56
+            ? 15 + rand() * 11
             : (profile.spawnIntervalMin + rand() * (profile.spawnIntervalMax - profile.spawnIntervalMin)) /
-              Math.max(0.75, scale * waveMod * presetMaxMult);
-      spawnZ += Math.max(12, baseGap);
+              Math.max(0.78, scale * waveMod * presetMaxMult);
+      spawnZ += Math.max(13, baseGap);
     }
 
     if (c === clusters.length - 1) {

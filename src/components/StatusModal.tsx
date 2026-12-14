@@ -3,10 +3,10 @@ import {
   Check,
   Crown,
   Flag,
+  HeartCrack,
   Home,
   Link2,
   Monitor,
-  Music,
   Pause,
   Play,
   RotateCcw,
@@ -33,11 +33,9 @@ interface PauseModalProps {
   globalPaused: boolean;
   globalPausedBy: string;
   graphics: GraphicsSettings;
-  musicMuted: boolean;
   underglowEnabled?: boolean;
   onToggleUnderglow?: () => void;
   onGraphicsChange: (patch: Partial<GraphicsSettings>) => void;
-  onToggleMusic: () => void;
   onToggleGlobalPause: () => void;
   onAdminReturnLobby: () => void;
   onPlayerReturnLobby: () => void;
@@ -72,11 +70,9 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   globalPaused,
   globalPausedBy,
   graphics,
-  musicMuted,
   underglowEnabled = false,
   onToggleUnderglow,
   onGraphicsChange,
-  onToggleMusic,
   onToggleGlobalPause,
   onAdminReturnLobby,
   onPlayerReturnLobby,
@@ -89,10 +85,10 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 
   return (
     <div
-      className="absolute inset-0 z-40 flex items-center justify-center bg-[#04070f]/78 p-4"
+      className="absolute inset-0 z-40 flex items-center justify-center bg-[#04070f]/78 p-2.5 sm:p-4"
       data-testid="pause-modal"
     >
-      <div className="pixel-panel w-full max-w-[540px] max-h-[92vh] overflow-y-auto p-5 bg-[#0a0f1c]/97 space-y-4">
+      <div className="pixel-panel w-full max-w-[540px] max-h-[92vh] overflow-y-auto p-3.5 sm:p-5 bg-[#0a0f1c]/97 space-y-3.5 sm:space-y-4">
         {/* Header */}
         <div className="flex items-center justify-between gap-2 border-b-2 border-[#1f2c46] pb-3">
           <div>
@@ -122,18 +118,6 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 </button>
               </SettingTooltip>
             )}
-            <SettingTooltip text="Turns the background synthwave soundtrack on or off for your PC only.">
-              <button
-                type="button"
-                onClick={onToggleMusic}
-                className={`pixel-btn px-2.5 py-1.5 font-pixel text-[7px] flex items-center gap-1.5 ${
-                  musicMuted ? 'text-slate-400' : 'text-purple-200 border-purple-400'
-                }`}
-              >
-                <Music className="w-3.5 h-3.5" />
-                MUSIC: {musicMuted ? 'OFF' : 'ON'}
-              </button>
-            </SettingTooltip>
           </div>
         </div>
 
@@ -426,6 +410,78 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             </div>
           </SettingTooltip>
 
+          <SettingTooltip text="Shows or hides the transparent first-person windshield blind-spot heads-up display.">
+            <div>
+              <SettingRowHeader
+                title="WINDSHIELD BLIND-SPOT HUD"
+                subtitle="First-person transparent windshield turn-safety display"
+                accentClass="text-emerald-200"
+              />
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  data-testid="settings-windshield-hud-on"
+                  onClick={() => onGraphicsChange({ windshieldHud: true })}
+                  className={`py-1.5 border font-pixel text-[6.5px] ${
+                    graphics.windshieldHud !== false
+                      ? 'border-emerald-400 bg-[#0d2b20] text-emerald-100'
+                      : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  HUD ON
+                </button>
+                <button
+                  type="button"
+                  data-testid="settings-windshield-hud-off"
+                  onClick={() => onGraphicsChange({ windshieldHud: false })}
+                  className={`py-1.5 border font-pixel text-[6.5px] ${
+                    graphics.windshieldHud === false
+                      ? 'border-slate-400 bg-[#1b2333] text-white'
+                      : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  HUD OFF
+                </button>
+              </div>
+            </div>
+          </SettingTooltip>
+
+          <SettingTooltip text="Turns exterior rain streaks and tire rain spray on or off for your screen only (works for every player, even non-admin party members). Rain is always off in first person.">
+            <div>
+              <SettingRowHeader
+                title="RAIN EFFECTS (YOUR PC)"
+                subtitle="Toggle exterior rain on or off anytime · works in any party"
+                accentClass="text-cyan-200"
+              />
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  data-testid="settings-rain-on"
+                  onClick={() => onGraphicsChange({ rainEffects: true })}
+                  className={`py-1.5 border font-pixel text-[6.5px] ${
+                    graphics.rainEffects !== false
+                      ? 'border-cyan-400 bg-[#0e263b] text-cyan-100'
+                      : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  RAIN ON
+                </button>
+                <button
+                  type="button"
+                  data-testid="settings-rain-off"
+                  onClick={() => onGraphicsChange({ rainEffects: false })}
+                  className={`py-1.5 border font-pixel text-[6.5px] ${
+                    graphics.rainEffects === false
+                      ? 'border-slate-400 bg-[#1b2333] text-white'
+                      : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  RAIN OFF
+                </button>
+              </div>
+            </div>
+          </SettingTooltip>
+
           {onToggleUnderglow && (
             <SettingTooltip text="Turns your car's 360° neon underglow on or off anytime without losing your saved Garage neon color.">
               <div>
@@ -487,7 +543,10 @@ export const RunSummaryModal: React.FC<RunSummaryModalProps> = ({
   const modeLabel = GAME_MODES[summary.gameMode]?.label ?? 'Endless';
   const isCR =
     summary.gameMode === 'cops_robbers' || summary.gameMode === 'cops_robbers_pvp';
+  const isCrownTag = summary.gameMode === 'crown_tag';
   const isBusted = summary.outcome === 'busted';
+  const isWrecked = summary.outcome === 'wrecked';
+  const isDefeat = isBusted || isWrecked;
 
   return (
     <div
@@ -496,7 +555,7 @@ export const RunSummaryModal: React.FC<RunSummaryModalProps> = ({
     >
       <div
         className={`pixel-panel w-full max-w-[480px] p-5 bg-[#0a0f1c]/96 space-y-4 ${
-          isBusted ? 'border-2 border-rose-500' : ''
+          isDefeat ? 'border-2 border-rose-500' : ''
         }`}
       >
         <div className="flex items-center justify-between border-b-2 border-[#1f2c46] pb-3">
@@ -504,22 +563,28 @@ export const RunSummaryModal: React.FC<RunSummaryModalProps> = ({
             <div className="flex items-center gap-2">
               {isBusted ? (
                 <Siren className="w-5 h-5 text-rose-400 animate-pulse" />
+              ) : isWrecked ? (
+                <HeartCrack className="w-5 h-5 text-rose-400 animate-pulse" />
+              ) : isCrownTag ? (
+                <Crown className="w-5 h-5 text-[#fde047]" />
               ) : (
                 <Trophy className="w-4 h-4 text-[#fde047]" />
               )}
               <h2
                 className={`font-pixel text-[14px] ${
-                  isBusted ? 'text-rose-400' : 'text-white'
+                  isDefeat ? 'text-rose-400' : 'text-white'
                 }`}
                 data-testid="run-summary-heading"
               >
-                {isBusted ? 'BUSTED!' : 'RUN COMPLETE'}
+                {isBusted ? 'BUSTED!' : isWrecked ? 'WRECKED!' : 'RUN COMPLETE'}
               </h2>
             </div>
-            <p className={`font-retro text-[15px] mt-1 ${isBusted ? 'text-rose-200' : 'text-cyan-300'}`}>
+            <p className={`font-retro text-[15px] mt-1 ${isDefeat ? 'text-rose-200' : 'text-cyan-300'}`}>
               {isBusted
                 ? `ARRESTED BY ${summary.bustedByName || 'KEISHICHO PATROL'} · ${modeLabel.toUpperCase()}`
-                : `${modeLabel.toUpperCase()} · RANK #${summary.rank} OF ${summary.totalRacers}`}
+                : isWrecked
+                  ? `OUT OF HEARTS · ${modeLabel.toUpperCase()}`
+                  : `${modeLabel.toUpperCase()} · RANK #${summary.rank} OF ${summary.totalRacers}`}
             </p>
           </div>
           <div className="text-right">
@@ -559,14 +624,22 @@ export const RunSummaryModal: React.FC<RunSummaryModalProps> = ({
           </div>
           <div className="bg-[#0e1525] border border-[#24324d] p-2.5">
             <span className="block font-pixel text-[6.5px] text-slate-400">
-              {isCR ? (isBusted ? 'PURSUITS EVADED' : 'PURSUIT BUSTS') : 'BEST RECORD'}
+              {isCR
+                ? isBusted
+                  ? 'PURSUITS EVADED'
+                  : 'PURSUIT BUSTS'
+                : isCrownTag
+                  ? 'CROWN HELD'
+                  : 'BEST RECORD'}
             </span>
             <span className="font-pixel text-[12px] text-purple-300">
               {isCR
                 ? isBusted
                   ? summary.evasionsCount ?? 0
                   : summary.bustsCount ?? 0
-                : Math.floor(summary.bestScore).toLocaleString()}
+                : isCrownTag
+                  ? `${Math.round(summary.crownHoldSec ?? 0)}S · ${summary.crownSteals ?? 0} STEALS`
+                  : Math.floor(summary.bestScore).toLocaleString()}
             </span>
           </div>
         </div>
@@ -578,7 +651,7 @@ export const RunSummaryModal: React.FC<RunSummaryModalProps> = ({
             className="pixel-btn pixel-btn-primary flex-1 py-3 font-pixel text-[9px] text-white"
             data-testid="summary-play-again"
           >
-            {isBusted ? 'TRY AGAIN' : 'RACE AGAIN'}
+            {isDefeat ? 'TRY AGAIN' : 'RACE AGAIN'}
           </button>
           <button
             type="button"
