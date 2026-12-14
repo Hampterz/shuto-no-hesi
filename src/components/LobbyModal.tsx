@@ -1466,6 +1466,37 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                             })}
                           </div>
                         </div>
+                        <div className="sm:col-span-2 flex items-center justify-between gap-2 pt-1 border-t border-[#1e2c48]">
+                          <span className="font-pixel text-[5.5px] text-cyan-200">
+                            START TRIGGER
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {(
+                              [
+                                ['timer', 'TIMER'],
+                                ['shrimp', 'ROAD SHRIMP'],
+                              ] as const
+                            ).map(([mode, label]) => {
+                              const active = (settings.krillionTriggerMode ?? 'timer') === mode;
+                              return (
+                                <button
+                                  key={mode}
+                                  type="button"
+                                  disabled={!canEdit}
+                                  onClick={() => applyPatch({ krillionTriggerMode: mode })}
+                                  className={`px-2.5 py-1 border font-pixel text-[5.5px] ${
+                                    active
+                                      ? 'border-[#38bdf8] bg-[#163154] text-[#fde047]'
+                                      : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                                  } disabled:cursor-not-allowed`}
+                                  data-testid={`btn-krillion-trigger-${mode}`}
+                                >
+                                  {label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
                       </div>
                     )}
                   </div>

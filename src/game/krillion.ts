@@ -14,11 +14,17 @@ import {
 } from './types';
 
 export const KRILLION_TURN_DURATION_SEC = 10;
-export const KRILLION_ROUND_DURATION_SEC = 36;
+export const KRILLION_ROUND_DURATION_SEC = 60;
 export const KRILLION_FIRST_DELAY_SEC = 24;
 export const KRILLION_COOLDOWN_SEC = 52;
 export const KRILLION_ROUND_HEARTS = 3;
 export const KRILLION_NO_POP_BONUS = 150;
+
+/** Scale total round duration dynamically with the per-player turn timer */
+export function computeKrillionRoundDurationSec(turnSec: number): number {
+  const clampedTurn = Math.max(5, Math.min(20, Math.round(turnSec)));
+  return Math.max(45, clampedTurn * 6);
+}
 
 export const KRILLION_TIER_META: Record<
   KrillionTier,

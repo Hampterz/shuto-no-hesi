@@ -13,6 +13,7 @@ import {
   DEFAULT_ROOM_SETTINGS,
   GAME_MODES,
   KrillionPlayerScore,
+  KrillionShrimpPickup,
   KrillionSyncState,
   NPC_DIMENSIONS,
   PLAYER_DIMENSIONS,
@@ -83,6 +84,7 @@ import {
   KRILLION_ROUND_HEARTS,
   KRILLION_TURN_DURATION_SEC,
   advanceKrillionTurn,
+  computeKrillionRoundDurationSec,
   evaluateKrillionOutcomes,
   getKrillionQuestionById,
   pickKrillionQuestion,
@@ -194,6 +196,7 @@ interface RoomState {
   crewCombo: number;
   lastCrewCrashBy: string;
   krillionState?: KrillionSyncState | null;
+  krillionShrimp?: KrillionShrimpPickup | null;
   krillionNextAtSec: number;
   krillionRoundCounter: number;
   createdAt: number;
@@ -493,6 +496,7 @@ function createRoom(
     crewCombo: 1.0,
     lastCrewCrashBy: '',
     krillionState: null,
+    krillionShrimp: null,
     krillionNextAtSec: KRILLION_FIRST_DELAY_SEC,
     krillionRoundCounter: 0,
     createdAt: Date.now(),
@@ -1083,14 +1087,15 @@ setInterval(() => {
           }
         }
       } else {
-        room.krillionNextAtSec -= dt;
-        if (room.krillionNextAtSec <= 0) {
+        const triggerMode = room.settings.krillionTriggerMode ?? 'timer';
+        const startNewKrillionRound = () => {
           room.krillionRoundCounter += 1;
           const q = pickKrillionQuestion(room.krillionRoundCounter, Math.random);
           const turnSec = Math.max(
             5,
             Math.min(20, Math.round(room.settings.krillionTurnSec ?? KRILLION_TURN_DURATION_SEC))
           );
+          const roundSec = computeKrillionRoundDurationSec(turnSec);
           const startHearts = Math.max(
             1,
             Math.min(5, Math.round(room.settings.krillionHearts ?? KRILLION_ROUND_HEARTS))
@@ -1102,14 +1107,15 @@ setInterval(() => {
             heartsLeft: startHearts,
             answerCount: 0,
           }));
+          room.krillionShrimp = null;
           room.krillionState = {
             active: true,
             roundNumber: room.krillionRoundCounter,
             questionId: q.id,
             prompt: q.prompt,
             source: q.source,
-            remainingSec: KRILLION_ROUND_DURATION_SEC,
-            totalSec: KRILLION_ROUND_DURATION_SEC,
+            remainingSec: roundSec,
+            totalSec: roundSec,
             turnPlayerId: initialScores[0]?.id ?? '',
             turnRemainingSec: turnSec,
             turnTotalSec: turnSec,
@@ -1119,10 +1125,67 @@ setInterval(() => {
             scores: initialScores,
             lastResultSummary: room.krillionState?.lastResultSummary,
           };
+        };
+
+        if (triggerMode === 'shrimp') {
+          if (!room.krillionShrimp?.active) {
+            room.krillionNextAtSec -= dt;
+            if (room.krillionNextAtSec <= 0) {
+              const leadZ = humans.reduce((mx, h) => Math.max(mx, h.z), 0);
+              const spawnZ = Math.round(leadZ + 210);
+              const [minLane, maxLane] = getSafeLaneRangeAtZ(spawnZ, 60, room.settings.mapId, {
+                roadSplitsEnabled: room.settings.roadSplitsEnabled,
+                constructionZonesEnabled: room.settings.constructionZonesEnabled,
+              });
+              const lane =
+                minLane + Math.floor(Math.random() * Math.max(1, maxLane - minLane + 1));
+              room.krillionShrimp = {
+                active: true,
+                x: laneToX(lane),
+                z: spawnZ,
+              };
+            }
+          } else {
+            const shrimp = room.krillionShrimp;
+            const hitHuman = humans.some(
+              (h) =>
+                !h.inLobby &&
+                !h.passiveMode &&
+                Math.abs(h.z - shrimp.z) <= 4.5 &&
+                Math.abs(h.x - shrimp.x) <= 2.4
+            );
+            if (hitHuman) {
+              startNewKrillionRound();
+            } else {
+              const minZ = humans.reduce((mn, h) => Math.min(mn, h.z), Infinity);
+              if (Number.isFinite(minZ) && minZ > shrimp.z + 65) {
+                const leadZ = humans.reduce((mx, h) => Math.max(mx, h.z), 0);
+                const spawnZ = Math.round(leadZ + 210);
+                const [minLane, maxLane] = getSafeLaneRangeAtZ(spawnZ, 60, room.settings.mapId, {
+                  roadSplitsEnabled: room.settings.roadSplitsEnabled,
+                  constructionZonesEnabled: room.settings.constructionZonesEnabled,
+                });
+                const lane =
+                  minLane + Math.floor(Math.random() * Math.max(1, maxLane - minLane + 1));
+                room.krillionShrimp = {
+                  active: true,
+                  x: laneToX(lane),
+                  z: spawnZ,
+                };
+              }
+            }
+          }
+        } else {
+          room.krillionShrimp = null;
+          room.krillionNextAtSec -= dt;
+          if (room.krillionNextAtSec <= 0) {
+            startNewKrillionRound();
+          }
         }
       }
-    } else if (!room.settings.krillionEnabled && room.krillionState) {
+    } else if (!room.settings.krillionEnabled && (room.krillionState || room.krillionShrimp)) {
       room.krillionState = null;
+      room.krillionShrimp = null;
     }
 
     // 0B. Dynamic Wanted Heat (1★ <-> 5★ up & down) + World-Z Helicopter + Shoulder Ambush Cops!
@@ -2004,6 +2067,7 @@ setInterval(() => {
               } satisfies CrownTagState)
             : undefined,
         krillionState: room.krillionState ?? null,
+        krillionShrimp: room.krillionShrimp ?? null,
         serverTime: now,
         traffic: room.phase === 'racing' ? serializeTrafficPackets(room.traffic) : [],
         racers: Array.from(room.racers.values()).map((r) => serializeRacer(r, room, now, false)),

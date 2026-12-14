@@ -34,6 +34,7 @@ import {
   DEFAULT_GRAPHICS_SETTINGS,
   GraphicsSettings,
   HIGHWAY_CONFIG,
+  KrillionShrimpPickup,
   MapId,
   NPC_DIMENSIONS,
   NpcVehicle,
@@ -97,6 +98,7 @@ export interface SceneRenderState {
   spikeStrips?: SpikeStripHazard[];
   smokeClouds?: SmokeCloudZone[];
   crownHolderId?: string;
+  krillionShrimp?: KrillionShrimpPickup | null;
   spectateTarget?: { id: string; x: number; z: number; yaw: number; speedKmh: number } | null;
 }
 
@@ -335,6 +337,10 @@ export class ShutoScene {
   private spikeStripPool: Array<{ group: THREE.Group; beaconMat: THREE.MeshBasicMaterial }> = [];
   private smokeCloudPool: Array<{ group: THREE.Group; mat: THREE.MeshBasicMaterial }> = [];
   private crownMesh: THREE.Group;
+  private krillionShrimpGroup: THREE.Group;
+  private krillionShrimpXrayGroup: THREE.Group;
+  private krillionShrimpXrayMat: THREE.MeshBasicMaterial;
+  private krillionShrimpRingMat: THREE.MeshBasicMaterial;
   private smashedTollKeys = new Set<string>();
   private forkBranchSignMaterials = new Map<string, THREE.MeshBasicMaterial>();
   private defaultForkSignMat: THREE.MeshBasicMaterial | null = null;
@@ -717,6 +723,65 @@ export class ShutoScene {
     this.crownMesh.scale.setScalar(0.76);
     this.crownMesh.visible = false;
     this.scene.add(this.crownMesh);
+
+    // Krillion Road Shrimp Powerup (hovering spinning voxel shrimp + subtle X-Ray outline visible through cars)
+    this.krillionShrimpGroup = new THREE.Group();
+    const shrimpBodyMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, toneMapped: false });
+    const shrimpHighlightMat = new THREE.MeshBasicMaterial({ color: 0xfb7185, toneMapped: false });
+    const shrimpTailMat = new THREE.MeshBasicMaterial({ color: 0xfda4af, toneMapped: false });
+    const shrimpEyeMat = new THREE.MeshBasicMaterial({ color: 0x090d16 });
+    const shrimpParts: Array<[number, number, number, number, number, number, THREE.Material]> = [
+      [0, 0.45, 0.12, 0.55, 0.36, 0.72, shrimpBodyMat],
+      [0, 0.22, -0.35, 0.46, 0.36, 0.56, shrimpHighlightMat],
+      [0, -0.1, -0.45, 0.38, 0.32, 0.52, shrimpBodyMat],
+      [0, -0.35, -0.1, 0.34, 0.26, 0.56, shrimpHighlightMat],
+      [0, -0.45, 0.35, 0.52, 0.14, 0.36, shrimpTailMat], // tail fan
+      [-0.18, 0.56, 0.48, 0.12, 0.12, 0.12, shrimpEyeMat], // eyes
+      [0.18, 0.56, 0.48, 0.12, 0.12, 0.12, shrimpEyeMat],
+      [-0.14, 0.78, 0.52, 0.06, 0.42, 0.06, shrimpTailMat], // antennae
+      [0.14, 0.78, 0.52, 0.06, 0.42, 0.06, shrimpTailMat],
+    ];
+    for (const [px, py, pz, sx, sy, sz, mat] of shrimpParts) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat);
+      m.position.set(px, py, pz);
+      this.krillionShrimpGroup.add(m);
+    }
+    this.krillionShrimpRingMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.75,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    const shrimpRing = new THREE.Mesh(new THREE.RingGeometry(0.95, 1.32, 24), this.krillionShrimpRingMat);
+    shrimpRing.rotation.x = -Math.PI / 2;
+    shrimpRing.position.y = -0.82;
+    this.krillionShrimpGroup.add(shrimpRing);
+    this.krillionShrimpGroup.scale.setScalar(1.38);
+    this.krillionShrimpGroup.visible = false;
+    this.scene.add(this.krillionShrimpGroup);
+
+    // X-Ray silhouette (depthTest: false) so a slight glowing outline of the shrimp shows through cars within range
+    this.krillionShrimpXrayGroup = new THREE.Group();
+    this.krillionShrimpXrayMat = new THREE.MeshBasicMaterial({
+      color: 0xfb7185,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.34,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    for (const [px, py, pz, sx, sy, sz] of shrimpParts.slice(0, 5)) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(sx * 1.08, sy * 1.08, sz * 1.08), this.krillionShrimpXrayMat);
+      m.position.set(px, py, pz);
+      m.renderOrder = 99;
+      this.krillionShrimpXrayGroup.add(m);
+    }
+    this.krillionShrimpXrayGroup.scale.setScalar(1.38);
+    this.krillionShrimpXrayGroup.renderOrder = 99;
+    this.krillionShrimpXrayGroup.visible = false;
+    this.scene.add(this.krillionShrimpXrayGroup);
 
     // 3D Volumetric High-Beam Mist Cones (shine up through the rainy air onto cars & walls, not flat on road!)
     this.highBeamGroup = new THREE.Group();
@@ -2605,7 +2670,34 @@ export class ShutoScene {
       slot.mat.opacity = Math.min(0.84, lifeRatio * 0.92);
     }
 
-    // 4F. Crown placement is handled cleanly after camera setup so both 3rd-person rival crowns
+    // 4F. Krillion Road Shrimp Powerup (hovering, spinning, + subtle X-ray outline through cars when in range)
+    const kShrimp = state.krillionShrimp;
+    if (kShrimp && kShrimp.active && state.phase === 'playing') {
+      const roadY = roadElevationAtZ(kShrimp.z, mapId);
+      const bobY = roadY + 1.35 + Math.sin(state.elapsedSec * 3.2) * 0.25;
+      const spinY = state.elapsedSec * 1.95;
+      const tiltZ = Math.sin(state.elapsedSec * 2.1) * 0.08;
+      this.krillionShrimpGroup.visible = true;
+      this.krillionShrimpGroup.position.set(kShrimp.x, bobY, kShrimp.z);
+      this.krillionShrimpGroup.rotation.set(0, spinY, tiltZ);
+      this.krillionShrimpRingMat.opacity = 0.55 + 0.25 * Math.sin(state.elapsedSec * 4.5);
+
+      const distM = Math.hypot(kShrimp.x - state.player.x, kShrimp.z - state.player.z);
+      if (distM <= 240) {
+        const proximityAlpha = Math.max(0.14, Math.min(0.42, (1 - distM / 240) * 0.45));
+        this.krillionShrimpXrayMat.opacity = proximityAlpha;
+        this.krillionShrimpXrayGroup.visible = true;
+        this.krillionShrimpXrayGroup.position.set(kShrimp.x, bobY, kShrimp.z);
+        this.krillionShrimpXrayGroup.rotation.set(0, spinY, tiltZ);
+      } else {
+        this.krillionShrimpXrayGroup.visible = false;
+      }
+    } else {
+      this.krillionShrimpGroup.visible = false;
+      this.krillionShrimpXrayGroup.visible = false;
+    }
+
+    // Crown placement is handled cleanly after camera setup so both 3rd-person rival crowns
     // and 1st-person dashboard floating crowns align to the active camera/cockpit!
 
     if (state.phase !== 'paused') {

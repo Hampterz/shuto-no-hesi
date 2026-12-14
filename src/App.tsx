@@ -18,7 +18,7 @@ import {
   updateProximityMultiplier,
   updateSlipstreamDraft,
 } from './game/physics';
-import { getRoadBoundsAtZ, getRoadHazardAtZ } from './game/roadLayout';
+import { getRoadBoundsAtZ, getRoadHazardAtZ, getSafeLaneRangeAtZ } from './game/roadLayout';
 import {
   AI_COP_HEADSTART_SEC,
   COP_EMP_COOLDOWN_SEC,
@@ -76,6 +76,7 @@ import {
   KRILLION_TURN_DURATION_SEC,
   advanceKrillionTurn,
   computeKrillionAutopilotInput,
+  computeKrillionRoundDurationSec,
   evaluateKrillionOutcomes,
   getKrillionQuestionById,
   pickKrillionBotAnswer,
@@ -96,6 +97,7 @@ import {
   GraphicsSettings,
   HudSnapshot,
   KrillionOutcome,
+  KrillionShrimpPickup,
   KrillionSyncState,
   LeaderboardEntry,
   MAP_PRESETS,
@@ -373,6 +375,7 @@ export default function App() {
   const [krillionState, setKrillionState] = useState<KrillionSyncState | null>(null);
   const [krillionFeedback, setKrillionFeedback] = useState<KrillionFeedbackToast | null>(null);
   const krillionStateRef = useRef<KrillionSyncState | null>(null);
+  const krillionShrimpRef = useRef<KrillionShrimpPickup | null>(null);
   const krillionNextAtRef = useRef<number>(initialKrillionParam ? 1.5 : KRILLION_FIRST_DELAY_SEC);
   const krillionRoundNumRef = useRef<number>(0);
   const krillionBuffSecRef = useRef<number>(0);
@@ -1042,6 +1045,7 @@ export default function App() {
       }
       resetRunState(spawnZ, spawnX, spawnSpeedKmh, keepSyncedTraffic);
       krillionStateRef.current = null;
+      krillionShrimpRef.current = null;
       krillionNextAtRef.current = KRILLION_FIRST_DELAY_SEC;
       krillionRoundNumRef.current = 0;
       krillionBuffSecRef.current = 0;
@@ -1909,6 +1913,7 @@ export default function App() {
           const prevActive = Boolean(krillionStateRef.current?.active);
           const nextKr = meta.krillionState ?? null;
           krillionStateRef.current = nextKr;
+          krillionShrimpRef.current = meta.krillionShrimp ?? null;
           setKrillionState(nextKr);
           if (!prevActive && nextKr?.active) {
             setKrillionFeedback(null);
@@ -2458,27 +2463,31 @@ export default function App() {
                 setKrillionState({ ...kr });
               }
             } else {
-              krillionNextAtRef.current -= dt;
-              if (krillionNextAtRef.current <= 0) {
+              const triggerMode = krillionTestBotRef.current
+                ? 'timer'
+                : (activeSettings.krillionTriggerMode ?? 'timer');
+
+              const startSoloKrillionRound = () => {
                 krillionRoundNumRef.current += 1;
                 const q = pickKrillionQuestion(krillionRoundNumRef.current, Math.random);
-                const selfKey = selfIdRef.current || 'local_self';
                 const turnSec = Math.max(
                   5,
                   Math.min(20, Math.round(activeSettings.krillionTurnSec ?? KRILLION_TURN_DURATION_SEC))
                 );
+                const roundSec = computeKrillionRoundDurationSec(turnSec);
                 const startHearts = Math.max(
                   1,
                   Math.min(5, Math.round(activeSettings.krillionHearts ?? KRILLION_ROUND_HEARTS))
                 );
+                krillionShrimpRef.current = null;
                 const nextKr: KrillionSyncState = {
                   active: true,
                   roundNumber: krillionRoundNumRef.current,
                   questionId: q.id,
                   prompt: q.prompt,
                   source: q.source,
-                  remainingSec: KRILLION_ROUND_DURATION_SEC,
-                  totalSec: KRILLION_ROUND_DURATION_SEC,
+                  remainingSec: roundSec,
+                  totalSec: roundSec,
                   turnPlayerId: selfKey,
                   turnRemainingSec: turnSec,
                   turnTotalSec: turnSec,
@@ -2511,10 +2520,52 @@ export default function App() {
                 krillionStateRef.current = nextKr;
                 setKrillionFeedback(null);
                 setKrillionState(nextKr);
+              };
+
+              if (triggerMode === 'shrimp') {
+                if (!krillionShrimpRef.current?.active) {
+                  krillionNextAtRef.current -= dt;
+                  if (krillionNextAtRef.current <= 0) {
+                    const spawnZ = Math.round(player.z + 210);
+                    const [minLane, maxLane] = getSafeLaneRangeAtZ(spawnZ, 60, currentMapId, activeHazardOpts);
+                    const lane =
+                      minLane + Math.floor(Math.random() * Math.max(1, maxLane - minLane + 1));
+                    krillionShrimpRef.current = {
+                      active: true,
+                      x: laneToX(lane),
+                      z: spawnZ,
+                    };
+                  }
+                } else {
+                  const shrimp = krillionShrimpRef.current;
+                  if (
+                    Math.abs(player.z - shrimp.z) <= 4.5 &&
+                    Math.abs(player.x - shrimp.x) <= 2.4
+                  ) {
+                    startSoloKrillionRound();
+                  } else if (player.z > shrimp.z + 65) {
+                    const spawnZ = Math.round(player.z + 210);
+                    const [minLane, maxLane] = getSafeLaneRangeAtZ(spawnZ, 60, currentMapId, activeHazardOpts);
+                    const lane =
+                      minLane + Math.floor(Math.random() * Math.max(1, maxLane - minLane + 1));
+                    krillionShrimpRef.current = {
+                      active: true,
+                      x: laneToX(lane),
+                      z: spawnZ,
+                    };
+                  }
+                }
+              } else {
+                krillionShrimpRef.current = null;
+                krillionNextAtRef.current -= dt;
+                if (krillionNextAtRef.current <= 0) {
+                  startSoloKrillionRound();
+                }
               }
             }
-          } else if (!activeSettings.krillionEnabled && krillionStateRef.current) {
+          } else if (!activeSettings.krillionEnabled && (krillionStateRef.current || krillionShrimpRef.current)) {
             krillionStateRef.current = null;
+            krillionShrimpRef.current = null;
             setKrillionState(null);
           }
 
@@ -3252,6 +3303,7 @@ export default function App() {
           smokeClouds: smokeCloudsRef.current,
           crownHolderId:
             activeSettings.gameMode === 'crown_tag' ? crownTagRef.current.holderId : '',
+          krillionShrimp: krillionShrimpRef.current,
           spectateTarget,
         },
         isSimFrozen ? 0 : dt

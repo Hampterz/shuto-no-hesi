@@ -85,6 +85,7 @@ import {
   advanceKrillionTurn,
   buildLookupIndex,
   computeKrillionAutopilotInput,
+  computeKrillionRoundDurationSec,
   damerauLevenshtein,
   evaluateKrillionOutcomes,
   pickKrillionBotAnswer,
@@ -3767,7 +3768,11 @@ test('Krillion Damerau-Levenshtein verifier enforces all 4 autocorrect guardrail
   assert.equal(qatarExact.valid, true);
   assert.equal(qatarExact.autocorrected, false);
 
-  // 7) Broad categories & turn-by-turn Puffer Party helpers
+  // 7) Broad categories (100+ questions), scaled round duration & turn-by-turn Puffer Party helpers
+  assert.ok(KRILLION_QUESTIONS.length >= 100, `Expected >= 100 Krillion questions, got ${KRILLION_QUESTIONS.length}`);
+  assert.equal(computeKrillionRoundDurationSec(10), 60);
+  assert.equal(computeKrillionRoundDurationSec(15), 90);
+  assert.equal(computeKrillionRoundDurationSec(20), 120);
   const animalsQ = KRILLION_QUESTIONS.find((q) => q.id === 'animals')!;
   const monkeyRes = verifyKrillionAnswer('monkey', animalsQ, animalsQ.lookupIndex);
   assert.equal(monkeyRes.valid, true);

@@ -2,6 +2,7 @@ import {
   CrewModeState,
   CrownTagState,
   KrillionOutcome,
+  KrillionShrimpPickup,
   KrillionSyncState,
   KrillionTier,
   PlayerCarCustomization,
@@ -68,6 +69,7 @@ export interface MultiplayerCallbacks {
     smokeClouds?: SmokeCloudZone[];
     crownTag?: CrownTagState;
     krillionState?: KrillionSyncState | null;
+    krillionShrimp?: KrillionShrimpPickup | null;
     crewState: CrewModeState;
   }) => void;
   onKrillionFeedback?: (info: {
@@ -432,6 +434,7 @@ export class MultiplayerClient {
                 smokeClouds: Array.isArray(msg.smokeClouds) ? (msg.smokeClouds as SmokeCloudZone[]) : undefined,
                 crownTag: msg.crownTag ? (msg.crownTag as CrownTagState) : undefined,
                 krillionState: (msg.krillionState as KrillionSyncState | null | undefined) ?? null,
+                krillionShrimp: (msg.krillionShrimp as KrillionShrimpPickup | null | undefined) ?? null,
                 crewState: (msg.crewState as CrewModeState) ?? {
                   crewScore: 0,
                   crewCombo: 1.0,

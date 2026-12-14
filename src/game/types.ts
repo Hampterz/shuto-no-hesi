@@ -196,6 +196,7 @@ export interface RoomSettings {
   krillionEnabled?: boolean;
   krillionTurnSec?: number; // 5..20s per turn in Krillion Puffer Party (default 10s)
   krillionHearts?: number; // 1..5 hearts per Krillion round (default 3)
+  krillionTriggerMode?: 'timer' | 'shrimp'; // 'timer' = periodic, 'shrimp' = road pickup
   pvpCaughtMode?: PvpCaughtMode;
   aiCopHeatMode?: AiCopHeatMode;
   trafficSeed: number;
@@ -229,6 +230,7 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   krillionEnabled: false,
   krillionTurnSec: 10,
   krillionHearts: 3,
+  krillionTriggerMode: 'timer',
   pvpCaughtMode: 'turn_cop',
   aiCopHeatMode: 'escalating',
   trafficSeed: 1337,
@@ -1091,6 +1093,12 @@ export interface KrillionPlayerScore {
   isBot?: boolean;
 }
 
+export interface KrillionShrimpPickup {
+  active: boolean;
+  x: number;
+  z: number;
+}
+
 export interface KrillionSyncState {
   active: boolean;
   roundNumber: number;
@@ -1206,6 +1214,7 @@ export interface HudSnapshot {
   density: TrafficDensity;
   elapsedSeconds: number;
   krillionState?: KrillionSyncState | null;
+  krillionShrimp?: KrillionShrimpPickup | null;
   krillionBuffSec?: number;
   krillionPenaltySec?: number;
 }
