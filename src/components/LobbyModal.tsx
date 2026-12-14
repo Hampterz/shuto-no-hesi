@@ -1466,6 +1466,29 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                             })}
                           </div>
                         </div>
+                        <div className="sm:col-span-2 space-y-1">
+                          <div className="flex items-center justify-between font-pixel text-[5.5px] text-cyan-200">
+                            <span>ROUND LENGTH</span>
+                            <span className="text-[#fde047] tabular-nums">
+                              {Math.floor((settings.krillionRoundSec ?? 120) / 60)}:
+                              {String((settings.krillionRoundSec ?? 120) % 60).padStart(2, '0')} (
+                              {Math.round(settings.krillionRoundSec ?? 120)}S)
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={60}
+                            max={300}
+                            step={15}
+                            disabled={!canEdit}
+                            value={Math.round(settings.krillionRoundSec ?? 120)}
+                            onChange={(e) =>
+                              applyPatch({ krillionRoundSec: Number(e.target.value) })
+                            }
+                            className="w-full accent-[#38bdf8] cursor-pointer disabled:cursor-not-allowed"
+                            data-testid="slider-krillion-round-sec"
+                          />
+                        </div>
                         <div className="sm:col-span-2 flex items-center justify-between gap-2 pt-1 border-t border-[#1e2c48]">
                           <span className="font-pixel text-[5.5px] text-cyan-200">
                             START TRIGGER

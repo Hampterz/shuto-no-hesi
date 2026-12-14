@@ -2484,7 +2484,15 @@ export default function App() {
                   5,
                   Math.min(20, Math.round(activeSettings.krillionTurnSec ?? KRILLION_TURN_DURATION_SEC))
                 );
-                const roundSec = computeKrillionRoundDurationSec(turnSec);
+                const roundSec = Math.max(
+                  30,
+                  Math.min(
+                    300,
+                    Math.round(
+                      activeSettings.krillionRoundSec ?? computeKrillionRoundDurationSec(turnSec)
+                    )
+                  )
+                );
                 const qSec = computeKrillionQuestionDurationSec(turnSec);
                 const startHearts = Math.max(
                   1,

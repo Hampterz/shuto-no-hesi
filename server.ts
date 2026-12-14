@@ -1101,7 +1101,13 @@ setInterval(() => {
             5,
             Math.min(20, Math.round(room.settings.krillionTurnSec ?? KRILLION_TURN_DURATION_SEC))
           );
-          const roundSec = computeKrillionRoundDurationSec(turnSec);
+          const roundSec = Math.max(
+            30,
+            Math.min(
+              300,
+              Math.round(room.settings.krillionRoundSec ?? computeKrillionRoundDurationSec(turnSec))
+            )
+          );
           const qSec = computeKrillionQuestionDurationSec(turnSec);
           const startHearts = Math.max(
             1,

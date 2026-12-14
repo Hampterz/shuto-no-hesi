@@ -195,6 +195,7 @@ export interface RoomSettings {
   maxHearts?: number; // 1..10 hearts on normal runs only
   krillionEnabled?: boolean;
   krillionTurnSec?: number; // 5..20s per turn in Krillion Puffer Party (default 10s)
+  krillionRoundSec?: number; // 60..300s total round length (default 120s)
   krillionHearts?: number; // 1..5 hearts per Krillion round (default 3)
   krillionTriggerMode?: 'timer' | 'shrimp'; // 'timer' = periodic, 'shrimp' = road pickup
   pvpCaughtMode?: PvpCaughtMode;
@@ -229,6 +230,7 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   maxHearts: 3,
   krillionEnabled: false,
   krillionTurnSec: 10,
+  krillionRoundSec: 120,
   krillionHearts: 3,
   krillionTriggerMode: 'timer',
   pvpCaughtMode: 'turn_cop',
