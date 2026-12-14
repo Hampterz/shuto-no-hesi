@@ -27,21 +27,21 @@ export const AI_COP_HEADSTART_SEC = 8;
 export const PVP_COP_HEADSTART_SEC = 10;
 
 // Cop Tactical Active Abilities (shared across PvP Player Cops & AI Cops)
-export const COP_EMP_COOLDOWN_SEC = 14;
-export const COP_EMP_RADIUS_M = 28;
-export const COP_EMP_DISABLE_SEC = 4.5;
+export const COP_EMP_COOLDOWN_SEC = 12;
+export const COP_EMP_RADIUS_M = 36;
+export const COP_EMP_DISABLE_SEC = 4.8;
 
-export const COP_PIT_RAM_COOLDOWN_SEC = 11;
-export const COP_PIT_RAM_DURATION_SEC = 2.0;
-export const COP_PIT_RAM_SPEED_BONUS_KMH = 44;
+export const COP_PIT_RAM_COOLDOWN_SEC = 10;
+export const COP_PIT_RAM_DURATION_SEC = 2.6;
+export const COP_PIT_RAM_SPEED_BONUS_KMH = 38;
 
 // Balanced Robber Counter-Abilities (tactical escape tools on fair cooldowns — never invincible!)
 export const ROBBER_JAMMER_DURATION_SEC = 5.0;
 export const ROBBER_JAMMER_COOLDOWN_SEC = 24.0;
-export const ROBBER_SMOKE_DURATION_SEC = 3.5;
-export const ROBBER_SMOKE_COOLDOWN_SEC = 22.0;
-export const ROBBER_SMOKE_CLOUD_TTL_SEC = 4.6;
-export const ROBBER_SMOKE_BLIND_SEC = 2.2;
+export const ROBBER_SMOKE_DURATION_SEC = 4.5;
+export const ROBBER_SMOKE_COOLDOWN_SEC = 20.0;
+export const ROBBER_SMOKE_CLOUD_TTL_SEC = 6.0;
+export const ROBBER_SMOKE_BLIND_SEC = 3.4;
 
 // 4-5★ Police Spike Strips (single-lane, always dodgeable, temporary run-flat puncture)
 export const SPIKE_STRIP_PUNCTURE_SEC = 5.0;
@@ -561,12 +561,18 @@ export function stepRobberPursuitHp(params: {
   robberSpeedKmh: number;
   dt: number;
   inHeliSpotlight?: boolean;
+  isPvp?: boolean;
 }): RobberHpStepResult {
   const dt = Math.max(0, Math.min(0.2, params.dt));
   let nextHp = Math.max(0, Math.min(100, params.hp));
   let isBeingBusted = false;
   let evaded = false;
   const inSpotlight = Boolean(params.inHeliSpotlight);
+  const isPvp = Boolean(params.isPvp);
+  const evadeDist = isPvp ? 85 : 48;
+  const passiveHealDist = isPvp ? 75 : 34;
+  const evadeHealAmount = isPvp ? 4 : 12;
+  const passiveHealPerSec = isPvp ? 1.1 : 4.2;
 
   if (params.closestCopDist < 8.5 && (params.robberSpeedKmh < 195 || params.closestCopDist < 4.5)) {
     isBeingBusted = true;
@@ -581,11 +587,11 @@ export function stepRobberPursuitHp(params: {
   } else if (inSpotlight) {
     isBeingBusted = true;
     nextHp = Math.max(0, nextHp - 5.2 * dt);
-  } else if (params.closestCopDist > 48 && params.wasPursued) {
+  } else if (params.closestCopDist > evadeDist && params.wasPursued) {
     evaded = true;
-    nextHp = Math.min(100, nextHp + 12);
-  } else if (params.closestCopDist > 34 && nextHp < 100) {
-    nextHp = Math.min(100, nextHp + 4.2 * dt);
+    nextHp = Math.min(100, nextHp + evadeHealAmount);
+  } else if (params.closestCopDist > passiveHealDist && nextHp < 100) {
+    nextHp = Math.min(100, nextHp + passiveHealPerSec * dt);
   }
 
   const busted = nextHp <= 0.01;
@@ -890,7 +896,7 @@ export function isPointInSmokeClouds(
   for (let i = 0; i < clouds.length; i++) {
     const c = clouds[i];
     if (c.ttl <= 0 || c.ownerId === selfId) continue;
-    if (Math.abs(x - c.x) <= 2.95 && Math.abs(z - c.z) <= 5.8) {
+    if (Math.abs(x - c.x) <= 3.6 && Math.abs(z - c.z) <= 7.5) {
       return true;
     }
   }

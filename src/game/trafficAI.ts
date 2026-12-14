@@ -38,43 +38,43 @@ export interface DensityProfile {
 
 export const DENSITY_PROFILES: Record<TrafficDensity, DensityProfile> = {
   light: {
-    maxNpcs: 12,
-    spawnIntervalMin: 30,
-    spawnIntervalMax: 56,
+    maxNpcs: 16,
+    spawnIntervalMin: 24,
+    spawnIntervalMax: 44,
     laneChangeChance: 0.22,
-    clusterChance: 0.22,
+    clusterChance: 0.28,
     label: 'Light',
   },
   normal: {
-    maxNpcs: 18,
-    spawnIntervalMin: 22,
-    spawnIntervalMax: 44,
+    maxNpcs: 24,
+    spawnIntervalMin: 18,
+    spawnIntervalMax: 34,
     laneChangeChance: 0.28,
-    clusterChance: 0.35,
+    clusterChance: 0.42,
     label: 'Medium',
   },
   rush_hour: {
-    maxNpcs: 26,
-    spawnIntervalMin: 14,
-    spawnIntervalMax: 30,
+    maxNpcs: 36,
+    spawnIntervalMin: 12,
+    spawnIntervalMax: 24,
     laneChangeChance: 0.40,
-    clusterChance: 0.55,
+    clusterChance: 0.62,
     label: 'Heavy',
   },
   midnight_jam: {
-    maxNpcs: 34,
-    spawnIntervalMin: 11,
-    spawnIntervalMax: 22,
+    maxNpcs: 46,
+    spawnIntervalMin: 10,
+    spawnIntervalMax: 18,
     laneChangeChance: 0.46,
-    clusterChance: 0.68,
+    clusterChance: 0.72,
     label: 'Max Jam',
   },
   adaptive: {
-    maxNpcs: 24,
-    spawnIntervalMin: 15,
-    spawnIntervalMax: 36,
+    maxNpcs: 34,
+    spawnIntervalMin: 13,
+    spawnIntervalMax: 28,
     laneChangeChance: 0.36,
-    clusterChance: 0.48,
+    clusterChance: 0.56,
     label: 'Adaptive',
   },
 };
@@ -108,7 +108,7 @@ export function oncomingLaneToX(lane: number): number {
 function isInsideAnyHumanFrontWindow(z: number, anchors: number[]): boolean {
   for (let i = 0; i < anchors.length; i++) {
     const az = anchors[i];
-    if (z >= az - 35 && z <= az + 250) {
+    if (z >= az - 18 && z <= az + 225) {
       return true;
     }
   }
@@ -566,7 +566,7 @@ function buildAnchorClusters(anchorZs: number[]): number[] {
   const clusters: number[] = [sorted[0]];
   for (let i = 1; i < sorted.length; i++) {
     const prev = clusters[clusters.length - 1];
-    if (sorted[i] - prev > 220) {
+    if (sorted[i] - prev > 180) {
       clusters.push(sorted[i]);
     } else {
       clusters[clusters.length - 1] = sorted[i];
@@ -602,12 +602,12 @@ export function stepTrafficAI(
   const scale = computeTrafficScaling(playerZ, playerSpeedKmh);
   const yieldedNpcs: NpcVehicle[] = [];
 
-  // Organic density waves (much wider dynamic ebb & flow in Adaptive mode!)
+  // Organic density waves (higher floor in Adaptive mode so expressway never feels empty)
   traffic.wavePhase += clampedDt * (density === 'adaptive' ? 0.34 : 0.22);
   const waveMod =
     density === 'adaptive'
-      ? 0.62 + 0.48 * (0.5 + 0.5 * Math.sin(traffic.wavePhase)) + 0.32 * (0.5 + 0.5 * Math.sin(traffic.wavePhase * 0.41 + 1.3))
-      : 0.85 + 0.30 * Math.sin(traffic.wavePhase);
+      ? 0.80 + 0.36 * (0.5 + 0.5 * Math.sin(traffic.wavePhase)) + 0.24 * (0.5 + 0.5 * Math.sin(traffic.wavePhase * 0.41 + 1.3))
+      : 0.90 + 0.24 * Math.sin(traffic.wavePhase);
 
   const rawAnchors =
     options?.anchorZs && options.anchorZs.length > 0
@@ -617,41 +617,41 @@ export function stepTrafficAI(
   const minAnchorZ = Math.min(...rawAnchors);
   const maxAnchorZ = Math.max(...rawAnchors);
 
-  // Scale NPC cap cleanly when multiple human players are spread into separate highway clusters!
-  const clusterCapBoost = Math.min(3, clusters.length);
+  // Give every separate human cluster full traffic capacity instead of starving multiplayer packs!
+  const clusterCapBoost = Math.min(4, clusters.length);
   const dynamicMaxNpcs = Math.min(
-    64,
-    Math.round(profile.maxNpcs * presetMaxMult * scale * waveMod * (1 + (clusterCapBoost - 1) * 0.48))
+    115,
+    Math.round(profile.maxNpcs * presetMaxMult * scale * waveMod * clusterCapBoost)
   );
 
   const oncomingEnabled = Boolean(options?.oncomingTraffic);
 
-  // 1. Despawn NPCs only when far from ALL human player clusters (and clear oncoming cars if toggled OFF)
+  // 1. Keep NPCs alive around EVERY individual human anchor (never despawn cars in front of a trailing player!)
   for (let i = traffic.npcs.length - 1; i >= 0; i--) {
     const npc = traffic.npcs[i];
     if (npc.isOncoming && !oncomingEnabled) {
       traffic.npcs.splice(i, 1);
       continue;
     }
-    let nearAnyCluster = false;
-    for (let c = 0; c < clusters.length; c++) {
-      const cz = clusters[c];
-      if (npc.z >= cz - 95 && npc.z <= cz + 530) {
-        nearAnyCluster = true;
+    let nearAnyHuman = false;
+    for (let h = 0; h < rawAnchors.length; h++) {
+      const az = rawAnchors[h];
+      if (npc.z >= az - 135 && npc.z <= az + 580) {
+        nearAnyHuman = true;
         break;
       }
     }
-    if (!nearAnyCluster) {
+    if (!nearAnyHuman) {
       traffic.npcs.splice(i, 1);
     }
   }
 
-  // 2. Multi-Cluster Calculated-Chaos Wave Spawner (NEVER spawns inside ANY human's front view window!)
-  const perClusterTarget = Math.max(8, Math.round(dynamicMaxNpcs / clusters.length));
+  // 2. Multi-Cluster Calculated-Chaos Wave Spawner (NEVER spawns inside ANY human's close front view window!)
+  const perClusterTarget = Math.max(12, Math.round(dynamicMaxNpcs / Math.max(1, clusters.length)));
   for (let c = 0; c < clusters.length; c++) {
     const anchorZ = clusters[c];
-    const hMin = anchorZ + 265;
-    const hMax = anchorZ + 485;
+    const hMin = anchorZ + 235;
+    const hMax = anchorZ + 520;
 
     // Count how many main-direction NPCs are already ahead of this cluster
     let aheadCount = 0;
@@ -679,7 +679,7 @@ export function stepTrafficAI(
       aheadCount < perClusterTarget &&
       traffic.npcs.length < dynamicMaxNpcs &&
       spawnZ < hMax &&
-      attempts < 8
+      attempts < 14
     ) {
       attempts++;
       const [minLane, maxLane] = getSafeLaneRangeAtZ(spawnZ, 145, mapId, hazardOpts);
@@ -1034,9 +1034,23 @@ export function stepTrafficAI(
         npc.isBraking = true;
         npc.speedKmh = Math.max(58, npc.speedKmh - 28 * clampedDt);
       } else {
-        npc.isBraking = false;
-        const desired = Math.max(64, npc.baseSpeedKmh + Math.sin(npc.speedWavePhase) * 5);
-        npc.speedKmh += (desired - npc.speedKmh) * (1 - Math.exp(-2.4 * clampedDt));
+        // Never allow two oncoming lanes (-1 and -2) to travel side-by-side forming a dead wall
+        let adjacentBlocker: NpcVehicle | null = null;
+        for (let j = 0; j < traffic.npcs.length; j++) {
+          if (i === j) continue;
+          const other = traffic.npcs[j];
+          if (!other.isOncoming || other.lane === npc.lane) continue;
+          if (npc.z >= other.z - 2 && npc.z - other.z < 14) {
+            adjacentBlocker = other;
+            break;
+          }
+        }
+        npc.isBraking = Boolean(adjacentBlocker);
+        const baseDesired = Math.max(64, npc.baseSpeedKmh + Math.sin(npc.speedWavePhase) * 5);
+        const desired = adjacentBlocker
+          ? Math.min(baseDesired, Math.max(52, adjacentBlocker.speedKmh - 14))
+          : baseDesired;
+        npc.speedKmh += (desired - npc.speedKmh) * (1 - Math.exp(-3.2 * clampedDt));
       }
       npc.z -= npc.speedKmh * HIGHWAY_CONFIG.KMH_TO_MPS * clampedDt;
       continue;

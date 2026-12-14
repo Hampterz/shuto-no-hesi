@@ -224,7 +224,7 @@ function makeNpcSpecSignature(spec: NpcVehicle['spec']): string {
   return `${spec.type}|${spec.bodyHex}|${spec.accentHex}|${spec.roofHex}|${spec.livery}|${spec.spoiler}|${spec.roofAccessory}|${spec.taillightStyle}|${spec.wheelStyle}|${spec.plateCode}`;
 }
 
-const MAX_NPC_RIG_POOL = 12;
+const MAX_NPC_RIG_POOL = 28;
 const SEGMENT_LENGTH = HIGHWAY_SEGMENT_LENGTH;
 const SEGMENT_COUNT = 40;
 const GANTRY_SPACING = HIGHWAY_GANTRY_SPACING;
@@ -663,7 +663,7 @@ export class ShutoScene {
     // Robber Smoke Screen 3D Cloud Pool (billowing low-poly pixel smoke puffs)
     const smokePuffGeo = new THREE.DodecahedronGeometry(1.15, 0);
     const smokeProtectedGeos = new Set<THREE.BufferGeometry>([smokePuffGeo]);
-    for (let sc = 0; sc < 20; sc++) {
+    for (let sc = 0; sc < 40; sc++) {
       const scg = new THREE.Group();
       const mat = new THREE.MeshBasicMaterial({
         color: 0xcbd5e1,
@@ -712,6 +712,7 @@ export class ShutoScene {
     crownGem.position.set(0, 0.14, 0.52);
     this.crownMesh.add(crownGem);
     mergeStaticGroupMeshes(this.crownMesh);
+    this.crownMesh.scale.setScalar(0.76);
     this.crownMesh.visible = false;
     this.scene.add(this.crownMesh);
 
@@ -2578,38 +2579,30 @@ export class ShutoScene {
       slot.group.visible = true;
       const cCurveX = roadCurveOffset(cloud.z, mapId) - baseCurve;
       const cRelY = roadElevationAtZ(cloud.z, mapId) - baseElev;
-      const lifeRatio = Math.max(0.05, Math.min(1, cloud.ttl / 4.6));
-      const expandScale = 1.0 + (1 - lifeRatio) * 1.15;
+      const lifeRatio = Math.max(0.05, Math.min(1, cloud.ttl / 6.0));
+      const expandScale = 1.0 + (1 - lifeRatio) * 1.25;
       slot.group.position.set(cCurveX + cloud.x, cRelY + 0.15, cRelZ);
-      slot.group.scale.set(expandScale * 1.1, expandScale * 0.85, expandScale * 1.1);
+      slot.group.scale.set(expandScale * 1.55, expandScale * 1.15, expandScale * 1.55);
       slot.group.rotation.y = state.elapsedSec * 0.65 + cloud.id * 0.9;
-      slot.mat.opacity = Math.min(0.62, lifeRatio * 0.72);
+      slot.mat.opacity = Math.min(0.84, lifeRatio * 0.92);
     }
 
     // 4F. Crown / Tag Floating 3D Golden Crown above holder!
+    // Never obstruct the local player's own 3rd-person chase camera sightline with a giant overhead box;
+    // keep the 3D crown visible above rival holders (and while spectating) so players can hunt the holder cleanly.
     const crownHolder = state.crownHolderId ?? '';
-    if (crownHolder && state.phase === 'playing') {
-      if (crownHolder === state.selfId && !isCockpit && !spec) {
+    if (crownHolder && state.phase === 'playing' && (crownHolder !== state.selfId || Boolean(spec))) {
+      const holderEntry = this.remoteRigs.get(crownHolder);
+      if (holderEntry && holderEntry.rig.group.visible) {
         this.crownMesh.visible = true;
         this.crownMesh.position.set(
-          state.player.x,
-          2.08 + Math.sin(state.elapsedSec * 4.8) * 0.14,
-          0
+          holderEntry.rig.group.position.x,
+          holderEntry.rig.group.position.y + 1.98 + Math.sin(state.elapsedSec * 4.8) * 0.12,
+          holderEntry.rig.group.position.z
         );
         this.crownMesh.rotation.y = state.elapsedSec * 2.2;
       } else {
-        const holderEntry = this.remoteRigs.get(crownHolder);
-        if (holderEntry && holderEntry.rig.group.visible) {
-          this.crownMesh.visible = true;
-          this.crownMesh.position.set(
-            holderEntry.rig.group.position.x,
-            holderEntry.rig.group.position.y + 2.15 + Math.sin(state.elapsedSec * 4.8) * 0.14,
-            holderEntry.rig.group.position.z
-          );
-          this.crownMesh.rotation.y = state.elapsedSec * 2.2;
-        } else {
-          this.crownMesh.visible = false;
-        }
+        this.crownMesh.visible = false;
       }
     } else {
       this.crownMesh.visible = false;
@@ -2871,8 +2864,8 @@ export class ShutoScene {
 
     // 5. Sync Procedural 16-Archetype NPC Traffic Meshes with PER-PLAYER INDEPENDENT DYNAMIC LOD & REAR CULLING!
     const maxNpcDrawAhead =
-      gfx.viewDistance === 'ultra' ? 480 : gfx.viewDistance === 'far' ? 410 : 280;
-    const maxNpcDrawBehind = isCockpit || isLookingAround ? 240 : 20;
+      gfx.viewDistance === 'ultra' ? 490 : gfx.viewDistance === 'far' ? 440 : 310;
+    const maxNpcDrawBehind = isCockpit || isLookingAround ? 240 : 45;
 
     this.activeNpcIds.clear();
     for (let i = 0; i < state.npcs.length; i++) {

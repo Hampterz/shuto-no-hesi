@@ -26,6 +26,7 @@ import {
   PVP_COP_HEADSTART_SEC,
   ROBBER_JAMMER_COOLDOWN_SEC,
   ROBBER_JAMMER_DURATION_SEC,
+  ROBBER_SMOKE_BLIND_SEC,
   ROBBER_SMOKE_COOLDOWN_SEC,
   ROBBER_SMOKE_DURATION_SEC,
   SPIKE_STRIP_HP_DAMAGE,
@@ -1075,6 +1076,7 @@ export default function App() {
   }, []);
 
   const handleTeleportToPack = useCallback(() => {
+    if (settingsRef.current.gameMode === 'cops_robbers_pvp') return;
     soundRef.current?.unlock();
     mpRef.current?.sendTeleportToPack();
   }, []);
@@ -1513,6 +1515,13 @@ export default function App() {
           }
         }
         if (e.code === 'KeyJ' && !e.repeat) {
+          const curMode = settingsRef.current.gameMode;
+          if (curMode === 'cops_robbers' || curMode === 'cops_robbers_pvp') {
+            if (playerRoleRef.current === 'robber') {
+              triggerRobberJammer();
+            }
+            return;
+          }
           handleTeleportToPack();
           return;
         }
@@ -1713,6 +1722,7 @@ export default function App() {
       onEmpHit: (info) => {
         const p = playerStateRef.current;
         p.empDisabledTimer = Math.max(p.empDisabledTimer, info.durationSec);
+        p.speedKmh = Math.max(95, p.speedKmh - 16);
         p.isBoosting = false;
         empPulseAlphaRef.current = 0.85;
         traumaRef.current = Math.min(1, traumaRef.current + 0.4);
@@ -2191,8 +2201,10 @@ export default function App() {
             forceStock: activeSettings.tuneMode === 'stock',
             headstartFrozen,
             startHoldFrozen: launchCountdownSecRef.current > 0,
-            copSpeedBonusKmh: isPvpCopActive ? 22 : 0,
-            copNosBonusMult: isPvpCopActive ? 1.5 : 1.0,
+            copSpeedBonusKmh: isPvpCopActive ? 26 : 0,
+            copNosBonusMult: isPvpCopActive ? 2.0 : 1.0,
+            copAccelBonusMult: isPvpCopActive ? 1.15 : 1.0,
+            copInterceptorParity: isPvpCopActive && activeSettings.tuneMode !== 'stock',
             oncomingTraffic: activeSettings.oncomingTraffic,
             roadSplitsEnabled: activeSettings.roadSplitsEnabled,
             constructionZonesEnabled: activeSettings.constructionZonesEnabled,
@@ -2480,7 +2492,7 @@ export default function App() {
             smokeCloudsRef.current.length > 0 &&
             isPointInSmokeClouds(player.x, player.z, selfIdRef.current, smokeCloudsRef.current)
           ) {
-            player.smokeBlindTimer = Math.max(player.smokeBlindTimer, 2.0);
+            player.smokeBlindTimer = Math.max(player.smokeBlindTimer, ROBBER_SMOKE_BLIND_SEC);
           }
 
           // Interactive JCT Fork Branching (choosing Left vs Right at highway split switches district mid-run!)

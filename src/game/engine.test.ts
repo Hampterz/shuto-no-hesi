@@ -3418,6 +3418,72 @@ test('evaluateMobileDevice detects phones and honors query overrides cleanly', (
   assert.ok(getCachedGlbTemplateCount() >= 0);
 });
 
+test('multiplayer traffic preserves NPCs ahead of trailing players and populates separated clusters densely', () => {
+  const rand = makeSeededRand(4242);
+  const traffic = createTrafficState();
+  seedInitialTraffic(traffic, 1000, 'adaptive', rand, 'shuto_c1', 'adaptive');
+  const trailingNpc = traffic.npcs.find((n) => n.z >= 1020 && n.z <= 1060) ?? traffic.npcs[0];
+  assert.ok(trailingNpc, 'Should seed initial NPC ahead of trailing player');
+  const trackedId = trailingNpc.id;
+
+  // Player A at 1000, Player B at 1150 (150m apart): trailing player's ahead NPC must NOT vanish!
+  for (let i = 0; i < 15; i++) {
+    stepTrafficAI(traffic, 1075, 'adaptive', 1 / 20, rand, 190, 0, false, {
+      mapId: 'shuto_c1',
+      anchorZs: [1000, 1150],
+    });
+  }
+  assert.ok(
+    traffic.npcs.some((n) => n.id === trackedId),
+    'NPCs ahead of trailing player must stay alive when another player is 150m ahead'
+  );
+
+  // Two separated clusters (1000 and 1650): both clusters should populate dense traffic
+  for (let i = 0; i < 60; i++) {
+    stepTrafficAI(traffic, 1325, 'adaptive', 1 / 20, rand, 195, 0, false, {
+      mapId: 'shuto_c1',
+      anchorZs: [1000, 1650],
+    });
+  }
+  const nearA = traffic.npcs.filter((n) => n.z >= 980 && n.z <= 1540).length;
+  const nearB = traffic.npcs.filter((n) => n.z >= 1630 && n.z <= 2200).length;
+  assert.ok(nearA >= 12, `Trailing cluster should have dense traffic (got ${nearA})`);
+  assert.ok(nearB >= 12, `Leading cluster should have dense traffic (got ${nearB})`);
+});
+
+test('PvP cop interceptors share identical tuned performance and PvP robbers heal slowly', () => {
+  const copA = createInitialPlayerState();
+  const copB = createInitialPlayerState();
+  copA.speedKmh = 120;
+  copB.speedKmh = 120;
+
+  for (let i = 0; i < 120; i++) {
+    stepPlayerPhysics(copA, { throttle: true, brake: false, left: false, right: false, boost: true }, 1 / 60, i / 60, false, {
+      carModel: 'jdm_sport_99',
+      copSpeedBonusKmh: 26,
+      copAccelBonusMult: 1.15,
+      copNosBonusMult: 2.0,
+      copInterceptorParity: true,
+    });
+    stepPlayerPhysics(copB, { throttle: true, brake: false, left: false, right: false, boost: true }, 1 / 60, i / 60, false, {
+      carModel: 'thunderbolt_96',
+      tuning: { ...createDefaultTuning(), engine: 'stock' },
+      copSpeedBonusKmh: 26,
+      copAccelBonusMult: 1.15,
+      copNosBonusMult: 2.0,
+      copInterceptorParity: true,
+    });
+  }
+  assert.ok(Math.abs(copA.speedKmh - copB.speedKmh) < 0.01, `Both cop cars must perform identically (${copA.speedKmh} vs ${copB.speedKmh})`);
+  assert.ok(copA.speedKmh > 250, `Tuned PvP cop should reach high interceptor speed in 2s (got ${copA.speedKmh})`);
+
+  // PvP robber must NOT heal at 45m and heals slowly (+1.1/s) past 75m
+  const noHeal45 = stepRobberPursuitHp({ hp: 50, wasPursued: true, closestCopDist: 45, robberSpeedKmh: 220, dt: 1.0, isPvp: true });
+  assert.equal(noHeal45.hp, 50, 'PvP robber at 45m must not heal');
+  const slowHeal80 = stepRobberPursuitHp({ hp: 50, wasPursued: false, closestCopDist: 80, robberSpeedKmh: 220, dt: 1.0, isPvp: true });
+  assert.ok(slowHeal80.hp > 50 && slowHeal80.hp <= 52, `PvP robber should heal slowly (got ${slowHeal80.hp})`);
+});
+
 
 
 

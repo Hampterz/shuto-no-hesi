@@ -145,7 +145,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   const jammerCd = Math.ceil(hud.jammerCooldown ?? 0);
   const smokeCd = Math.ceil(hud.smokeCooldown ?? 0);
   const heatLevel = Math.max(1, Math.min(5, hud.copsRobbers.heatLevel ?? 1));
-  const smokeBlindIntensity = Math.max(0, Math.min(1, (hud.smokeBlindTimer ?? 0) / 2.2));
+  const smokeBlindIntensity = Math.max(0, Math.min(1, (hud.smokeBlindTimer ?? 0) / 3.4));
 
   return (
     <div className="absolute inset-0 z-20 pointer-events-none select-none flex flex-col justify-between p-2.5 sm:p-4">
@@ -155,9 +155,10 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           className="fixed inset-0 z-10 pointer-events-none transition-opacity duration-100"
           data-testid="smoke-blind-overlay"
           style={{
-            opacity: 0.42 + smokeBlindIntensity * 0.45,
+            opacity: 0.58 + smokeBlindIntensity * 0.38,
+            backdropFilter: `blur(${(2 + smokeBlindIntensity * 6).toFixed(1)}px)`,
             background:
-              'radial-gradient(circle at 50% 55%, rgba(148,163,184,0.58) 0%, rgba(100,116,139,0.78) 60%, rgba(51,65,85,0.9) 100%)',
+              'radial-gradient(circle at 50% 50%, rgba(203,213,225,0.72) 0%, rgba(100,116,139,0.88) 55%, rgba(30,41,59,0.96) 100%)',
           }}
         />
       )}
@@ -347,7 +348,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             </div>
 
             {/* JOIN PACK CATCH-UP BUTTON */}
-            {onTeleportToPack && (hud.humanCount ?? 1) > 1 && (hud.packGapMeters ?? 0) > 180 && (
+            {onTeleportToPack && hud.settings.gameMode !== 'cops_robbers_pvp' && (hud.humanCount ?? 1) > 1 && (hud.packGapMeters ?? 0) > 180 && (
               <button
                 type="button"
                 onClick={onTeleportToPack}
@@ -1124,7 +1125,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                   }`}
                 >
                   <WifiOff className="w-2.5 h-2.5 text-cyan-300" />
-                  [1] JAMMER {hud.jammerActive ? 'ON!' : jammerCd > 0 ? `${jammerCd}S` : 'RDY'}
+                  [1/J] JAMMER {hud.jammerActive ? 'ON!' : jammerCd > 0 ? `${jammerCd}S` : 'RDY'}
                 </button>
 
                 <button

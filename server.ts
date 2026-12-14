@@ -1182,7 +1182,7 @@ setInterval(() => {
     if (room.phase === 'racing' && isCopsMode && !isStartHold) {
       for (const r of room.racers.values()) {
         if (r.role === 'robber' && !r.inLobby && !r.bustedOut && now < (r.smokeUntil ?? 0)) {
-          if (now - (r.lastSmokeEmitAt ?? 0) >= 240) {
+          if (now - (r.lastSmokeEmitAt ?? 0) >= 130) {
             r.lastSmokeEmitAt = now;
             room.smokeClouds.push({
               id: room.nextHazardId++,
@@ -1199,8 +1199,8 @@ setInterval(() => {
           c.ttl -= dt;
         }
         room.smokeClouds = room.smokeClouds.filter((c) => c.ttl > 0 && c.z >= minHumanZ - 95);
-        if (room.smokeClouds.length > 28) {
-          room.smokeClouds = room.smokeClouds.slice(-28);
+        if (room.smokeClouds.length > 40) {
+          room.smokeClouds = room.smokeClouds.slice(-40);
         }
       }
     } else if (room.smokeClouds.length > 0) {
@@ -1632,6 +1632,7 @@ setInterval(() => {
           robberSpeedKmh: robber.speedKmh,
           dt,
           inHeliSpotlight: inHeliBeam,
+          isPvp: room.settings.gameMode === 'cops_robbers_pvp',
         });
         robber.hp = hpRes.hp;
         robber.bustProgress = hpRes.bustProgress;
@@ -3098,6 +3099,7 @@ async function startServer() {
       }
 
       if (msg.type === 'player:teleport_pack') {
+        if (currentRoom.settings.gameMode === 'cops_robbers_pvp') return;
         const others = Array.from(currentRoom.racers.values()).filter(
           (r) => !r.isBot && r.id !== clientId && !r.inLobby
         );

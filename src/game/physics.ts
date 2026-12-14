@@ -10,6 +10,7 @@ import {
 import { computeCarPerformance } from './tuning';
 import {
   CarTuningConfig,
+  DEFAULT_TUNING_SLIDERS,
   DrivetrainMode,
   FlowTier,
   HIGHWAY_CONFIG,
@@ -214,6 +215,8 @@ export interface PhysicsStepOptions {
   forceStock?: boolean;
   copSpeedBonusKmh?: number;
   copNosBonusMult?: number;
+  copAccelBonusMult?: number;
+  copInterceptorParity?: boolean;
   headstartFrozen?: boolean;
   startHoldFrozen?: boolean;
   roadSplitsEnabled?: boolean;
@@ -238,8 +241,25 @@ export function stepPlayerPhysics(
   const forceStock = Boolean(options?.forceStock);
   const copSpeedBonus = options?.copSpeedBonusKmh ?? 0;
   const copNosBonusMult = options?.copNosBonusMult ?? 1.0;
+  const copAccelBonusMult = options?.copAccelBonusMult ?? 1.0;
 
-  const perf = computeCarPerformance(carModel, options?.tuning, drivetrain, forceStock);
+  // Standardize both PvP Interceptor cop cars to identical Wangan-grade pursuit spec so neither is slower
+  const perf = options?.copInterceptorParity
+    ? computeCarPerformance(
+        'jdm_sport_99',
+        {
+          engine: 'wangan_build',
+          tires: 'semi_slick',
+          suspension: 'coilovers',
+          aero: 'high_downforce',
+          brakes: 'carbon_ceramic',
+          weight: 'carbon_shell',
+          sliders: DEFAULT_TUNING_SLIDERS,
+        },
+        'AWD',
+        false
+      )
+    : computeCarPerformance(carModel, options?.tuning, drivetrain, forceStock);
 
   const prevX = state.x;
   const prevZ = state.z;
@@ -386,16 +406,19 @@ export function stepPlayerPhysics(
   const draftBonus = state.isDrafting
     ? PHYSICS_CONSTANTS.DRAFT_SPEED_BONUS_KMH * (0.5 + (state.slipstreamCharge ?? 0.5) * 0.75)
     : 0;
-  const pitRamBonus = (state.pitRamTimer ?? 0) > 0 ? 22 : 0;
+  const pitRamActive = (state.pitRamTimer ?? 0) > 0;
+  const pitRamBonus = pitRamActive ? 36 : 0;
   const flowSpeedBonus = state.isBoosting ? flowInfo.topSpeedBonusKmh * 0.55 : flowInfo.topSpeedBonusKmh * 0.4;
   const baseCap = state.isBoosting ? perf.boostTopSpeedKmh : perf.effectiveTopSpeedKmh;
   const puncturePenalty = (state.punctureTimer ?? 0) > 0 ? -48 : 0;
-  const smokePenalty = (state.smokeBlindTimer ?? 0) > 0 ? -20 : 0;
+  const empPenalty = (state.empDisabledTimer ?? 0) > 0 ? -14 : 0;
+  const smokePenalty = (state.smokeBlindTimer ?? 0) > 0 ? -42 : 0;
+  const maxInterceptorCap = copSpeedBonus > 0 ? 364 : 344;
   const topSpeed = Math.max(
     130,
     Math.min(
-      344,
-      baseCap + draftBonus + flowSpeedBonus + tierSpeedMod + copSpeedBonus + pitRamBonus + puncturePenalty + smokePenalty
+      maxInterceptorCap,
+      baseCap + draftBonus + flowSpeedBonus + tierSpeedMod + copSpeedBonus + pitRamBonus + puncturePenalty + empPenalty + smokePenalty
     )
   );
   if ((state.punctureTimer ?? 0) > 0) {
@@ -404,8 +427,11 @@ export function stepPlayerPhysics(
     if (state.speedKmh > topSpeed + 2) {
       state.speedKmh = Math.max(topSpeed, state.speedKmh - 56 * clampedDt);
     }
-  } else if ((state.smokeBlindTimer ?? 0) > 0 && state.speedKmh > topSpeed + 2) {
-    state.speedKmh = Math.max(topSpeed, state.speedKmh - 36 * clampedDt);
+  } else if ((state.smokeBlindTimer ?? 0) > 0) {
+    state.isBoosting = false;
+    if (state.speedKmh > topSpeed + 2) {
+      state.speedKmh = Math.max(topSpeed, state.speedKmh - 48 * clampedDt);
+    }
   }
 
   state.isBraking = input.brake || handbrake;
@@ -478,12 +504,15 @@ export function stepPlayerPhysics(
     const slideDrag = state.rearGripLoss * 26;
     // Snappy 1st-gear low-end launch torque so accelerating from 0 MPH feels immediate & responsive
     const launchBoost = state.speedKmh < 85 ? 1.38 : 1.0;
+    const pitRamAccelMult = (state.pitRamTimer ?? 0) > 0 ? 1.22 : 1.0;
     const accel =
       (gearSpec.accel * launchBoost +
         (state.isBoosting ? PHYSICS_CONSTANTS.BOOST_ACCEL_BONUS : 0) +
         (state.isDrafting ? 12 : 0) +
         state.flowTier * 3) *
       tierAccelMult *
+      copAccelBonusMult *
+      pitRamAccelMult *
       perf.accelMult *
       (1 - state.rearGripLoss * 0.38);
     const headroom = Math.max(0.15, (topSpeed - state.speedKmh) / topSpeed);
