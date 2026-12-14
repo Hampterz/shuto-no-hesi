@@ -273,28 +273,60 @@ export function hasUnpassableWallRisk(
   activeMinLane: number,
   activeMaxLane: number,
   ignoreId?: number,
-  windowZ: number = 20
+  windowZ: number = 20,
+  mapId?: MapId,
+  hazardOpts?: RoadHazardOptions
 ): boolean {
-  const activeCount = Math.max(1, activeMaxLane - activeMinLane + 1);
+  let corrMin = activeMinLane;
+  let corrMax = activeMaxLane;
+  if (mapId) {
+    // Narrow to the contiguous drivable sub-corridor around `candidateLane` so split forks ([0,1] / [3,4])
+    // and tunnel/construction bottlenecks NEVER allow all open lanes in that branch to be filled side-by-side!
+    while (
+      corrMin < candidateLane &&
+      isLaneBlockedByRoadHazard(corrMin, z, 110, mapId, hazardOpts)
+    ) {
+      corrMin++;
+    }
+    for (let l = candidateLane - 1; l >= activeMinLane; l--) {
+      if (isLaneBlockedByRoadHazard(l, z, 110, mapId, hazardOpts)) {
+        corrMin = l + 1;
+        break;
+      }
+      corrMin = l;
+    }
+    for (let l = candidateLane + 1; l <= activeMaxLane; l++) {
+      if (isLaneBlockedByRoadHazard(l, z, 110, mapId, hazardOpts)) {
+        corrMax = l - 1;
+        break;
+      }
+      corrMax = l;
+    }
+  }
+
+  const activeCount = Math.max(1, corrMax - corrMin + 1);
   if (activeCount <= 1) return false;
+
+  // Slightly wider corridor check inside narrow 2-3 lane splits/tunnels so weave gaps stay clean!
+  const effectiveWindowZ = activeCount <= 3 ? Math.max(windowZ, 22) : windowZ;
 
   let mask = 1 << candidateLane;
   for (let i = 0; i < npcs.length; i++) {
     const npc = npcs[i];
     if (npc.id === ignoreId || npc.isOncoming) continue;
     const halfLen = NPC_DIMENSIONS[npc.type].length * 0.5;
-    if (Math.abs(npc.z - z) < windowZ + halfLen) {
+    if (Math.abs(npc.z - z) < effectiveWindowZ + halfLen) {
       mask |= 1 << npc.lane;
       mask |= 1 << npc.targetLane;
     }
   }
 
   let occupiedCount = 0;
-  for (let l = activeMinLane; l <= activeMaxLane; l++) {
+  for (let l = corrMin; l <= corrMax; l++) {
     if (mask & (1 << l)) occupiedCount++;
   }
 
-  // Always keep AT LEAST 1 full lane completely clear for smooth diagonal weaving
+  // Always keep AT LEAST 1 full open lane inside the corridor for clean cutting up
   const maxAllowed = activeCount - 1;
   return occupiedCount > maxAllowed;
 }
@@ -764,10 +796,18 @@ export function stepTrafficAI(
       );
 
       // Tighten longitudinal anti-wall guard slightly on denser presets (still >=16.5m so 15m wall-check always passes!)
+      const isNarrowOrSplit = openLanes.length < 5 || openLanes.length <= 3;
+      const pocketCap = isNarrowOrSplit ? 1 : maxPocketCars;
       const wallWindowZ = density === 'light' ? 20 : density === 'normal' ? 18 : 16.5;
-      const sameLaneClearZ = density === 'light' ? 24 : density === 'midnight_jam' ? 17 : 19;
+      const sameLaneClearZ = isNarrowOrSplit
+        ? 26
+        : density === 'light'
+          ? 24
+          : density === 'midnight_jam'
+            ? 17
+            : 19;
 
-      for (let pi = 0; pi < maxPocketCars; pi++) {
+      for (let pi = 0; pi < pocketCap; pi++) {
         if (aheadCount >= perClusterTarget || traffic.npcs.length >= dynamicMaxNpcs) break;
         const lane = fillCandidates[pi];
         // Organic longitudinal stagger inside the pocket so adjacent cars form tight diagonal slots rather than flat walls
@@ -776,7 +816,17 @@ export function stepTrafficAI(
         if (
           !isLaneBlockedByRoadHazard(lane, carZ, 165, mapId, hazardOpts) &&
           !isInsideAnyHumanFrontWindow(carZ, rawAnchors) &&
-          !hasUnpassableWallRisk(traffic.npcs, lane, carZ, minLane, maxLane, undefined, wallWindowZ) &&
+          !hasUnpassableWallRisk(
+            traffic.npcs,
+            lane,
+            carZ,
+            minLane,
+            maxLane,
+            undefined,
+            wallWindowZ,
+            mapId,
+            hazardOpts
+          ) &&
           isLaneClearAtZ(traffic.npcs, lane, carZ, sameLaneClearZ)
         ) {
           spawnNpcAt(traffic, lane, carZ, undefined, rand, mapId, speedPreset, hazardOpts);
@@ -1091,7 +1141,10 @@ export function stepTrafficAI(
         npc.signalDir = mergeDir;
         npc.signalTimer = laneBlockedAhead ? 0.35 : 0.72; // Blink visibly BEFORE sliding out of blocked lane!
       }
-      if (!isLaneClearAtZ(traffic.npcs, destLane, npc.z, 11, npc.id)) {
+      if (
+        !isLaneClearAtZ(traffic.npcs, destLane, npc.z, 14, npc.id) ||
+        hasUnpassableWallRisk(traffic.npcs, destLane, npc.z, safeMinLane, safeMaxLane, npc.id, 18, mapId, hazardOpts)
+      ) {
         npc.isBraking = true;
         npc.speedKmh = Math.max(46, npc.speedKmh - 34 * clampedDt);
       }
@@ -1211,7 +1264,7 @@ export function stepTrafficAI(
         }
         for (const cand of candidates) {
           if (
-            !hasUnpassableWallRisk(traffic.npcs, cand, npc.z, safeMinLane, safeMaxLane, npc.id, 17) &&
+            !hasUnpassableWallRisk(traffic.npcs, cand, npc.z, safeMinLane, safeMaxLane, npc.id, 17, mapId, hazardOpts) &&
             isLaneClearAtZ(traffic.npcs, cand, npc.z, isStreetRacer ? 16 : 21, npc.id)
           ) {
             npc.signalDir = cand > npc.lane ? 1 : -1;
@@ -1256,7 +1309,7 @@ export function stepTrafficAI(
           cand >= safeMinLane &&
           cand <= safeMaxLane &&
           !isLaneBlockedByRoadHazard(cand, npc.z, 135, mapId, hazardOpts) &&
-          !hasUnpassableWallRisk(traffic.npcs, cand, npc.z, safeMinLane, safeMaxLane, npc.id, 18) &&
+          !hasUnpassableWallRisk(traffic.npcs, cand, npc.z, safeMinLane, safeMaxLane, npc.id, 18, mapId, hazardOpts) &&
           isLaneClearAtZ(traffic.npcs, cand, npc.z, 22, npc.id)
         ) {
           npc.signalDir = dir;
