@@ -13,7 +13,7 @@ import {
   laneToX,
 } from './types';
 
-export const KRILLION_TURN_DURATION_SEC = 8;
+export const KRILLION_TURN_DURATION_SEC = 10;
 export const KRILLION_ROUND_DURATION_SEC = 36;
 export const KRILLION_FIRST_DELAY_SEC = 24;
 export const KRILLION_COOLDOWN_SEC = 52;

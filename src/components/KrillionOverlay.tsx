@@ -477,7 +477,7 @@ export const KrillionOverlay: React.FC<KrillionOverlayProps> = ({
                     {p.score > 0 ? ` · ${p.score}` : ''}
                   </span>
                   <div className="flex items-center gap-1.5 mt-1">
-                    {Array.from({ length: KRILLION_ROUND_HEARTS }).map((_, idx) => (
+                    {Array.from({ length: krillionState.maxHearts ?? KRILLION_ROUND_HEARTS }).map((_, idx) => (
                       <Heart
                         key={idx}
                         className={`w-5 h-5 sm:w-6 sm:h-6 ${

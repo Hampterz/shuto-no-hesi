@@ -1414,6 +1414,60 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                         {settings.krillionEnabled ? 'PUFFER PARTY ACTIVE' : 'TRIVIA BUFF/PENALTY'}
                       </span>
                     </div>
+                    {settings.krillionEnabled && (
+                      <div className="mt-2 pt-2 border-t border-[#24324d] grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between font-pixel text-[5.5px] text-cyan-200">
+                            <span>TURN TIMER</span>
+                            <span className="text-[#fde047] tabular-nums">
+                              {Math.round(settings.krillionTurnSec ?? 10)}S
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={5}
+                            max={20}
+                            step={1}
+                            disabled={!canEdit}
+                            value={Math.round(settings.krillionTurnSec ?? 10)}
+                            onChange={(e) =>
+                              applyPatch({ krillionTurnSec: Number(e.target.value) })
+                            }
+                            className="w-full accent-[#38bdf8] cursor-pointer disabled:cursor-not-allowed"
+                            data-testid="slider-krillion-turn-sec"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between font-pixel text-[5.5px] text-rose-300">
+                            <span>PUFFER HEARTS</span>
+                            <span className="text-rose-400">
+                              {Math.round(settings.krillionHearts ?? 3)} ♥
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {[1, 2, 3, 4, 5].map((h) => {
+                              const active = Math.round(settings.krillionHearts ?? 3) === h;
+                              return (
+                                <button
+                                  key={h}
+                                  type="button"
+                                  disabled={!canEdit}
+                                  onClick={() => applyPatch({ krillionHearts: h })}
+                                  className={`flex-1 py-1 border font-pixel text-[6px] ${
+                                    active
+                                      ? 'border-rose-400 bg-rose-950/70 text-rose-200'
+                                      : 'border-[#24324d] bg-[#090e1a] text-slate-400 hover:text-white'
+                                  } disabled:cursor-not-allowed`}
+                                  data-testid={`btn-krillion-hearts-${h}`}
+                                >
+                                  {h}♥
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 

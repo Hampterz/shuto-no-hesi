@@ -1015,6 +1015,10 @@ setInterval(() => {
       if (room.krillionState?.active) {
         room.krillionState.remainingSec = Math.max(0, room.krillionState.remainingSec - dt);
         room.krillionState.turnRemainingSec = Math.max(0, room.krillionState.turnRemainingSec - dt);
+        const startHearts = Math.max(
+          1,
+          Math.min(5, Math.round(room.settings.krillionHearts ?? KRILLION_ROUND_HEARTS))
+        );
         // Ensure any newly joined human appears in round scores
         for (const h of humans) {
           if (!room.krillionState.scores.some((s) => s.id === h.id)) {
@@ -1022,7 +1026,7 @@ setInterval(() => {
               id: h.id,
               name: h.name,
               score: 0,
-              heartsLeft: KRILLION_ROUND_HEARTS,
+              heartsLeft: startHearts,
               answerCount: 0,
             });
           }
@@ -1053,7 +1057,7 @@ setInterval(() => {
         }
         if (room.krillionState.remainingSec <= 0) {
           for (const sc of room.krillionState.scores) {
-            if (sc.score > 0 && sc.heartsLeft >= KRILLION_ROUND_HEARTS) {
+            if (sc.score > 0 && sc.heartsLeft >= startHearts) {
               sc.score += KRILLION_NO_POP_BONUS;
             }
           }
@@ -1083,11 +1087,19 @@ setInterval(() => {
         if (room.krillionNextAtSec <= 0) {
           room.krillionRoundCounter += 1;
           const q = pickKrillionQuestion(room.krillionRoundCounter, Math.random);
+          const turnSec = Math.max(
+            5,
+            Math.min(20, Math.round(room.settings.krillionTurnSec ?? KRILLION_TURN_DURATION_SEC))
+          );
+          const startHearts = Math.max(
+            1,
+            Math.min(5, Math.round(room.settings.krillionHearts ?? KRILLION_ROUND_HEARTS))
+          );
           const initialScores: KrillionPlayerScore[] = humans.map((h) => ({
             id: h.id,
             name: h.name,
             score: 0,
-            heartsLeft: KRILLION_ROUND_HEARTS,
+            heartsLeft: startHearts,
             answerCount: 0,
           }));
           room.krillionState = {
@@ -1099,9 +1111,10 @@ setInterval(() => {
             remainingSec: KRILLION_ROUND_DURATION_SEC,
             totalSec: KRILLION_ROUND_DURATION_SEC,
             turnPlayerId: initialScores[0]?.id ?? '',
-            turnRemainingSec: KRILLION_TURN_DURATION_SEC,
-            turnTotalSec: KRILLION_TURN_DURATION_SEC,
+            turnRemainingSec: turnSec,
+            turnTotalSec: turnSec,
             turnIndex: 0,
+            maxHearts: startHearts,
             usedAnswers: [],
             scores: initialScores,
             lastResultSummary: room.krillionState?.lastResultSummary,

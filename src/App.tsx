@@ -2411,8 +2411,12 @@ export default function App() {
               }
 
               if (kr.remainingSec <= 0) {
+                const startHearts = Math.max(
+                  1,
+                  Math.min(5, Math.round(activeSettings.krillionHearts ?? KRILLION_ROUND_HEARTS))
+                );
                 for (const sc of kr.scores) {
-                  if (sc.score > 0 && sc.heartsLeft >= KRILLION_ROUND_HEARTS) {
+                  if (sc.score > 0 && sc.heartsLeft >= startHearts) {
                     sc.score += KRILLION_NO_POP_BONUS;
                   }
                 }
@@ -2459,6 +2463,14 @@ export default function App() {
                 krillionRoundNumRef.current += 1;
                 const q = pickKrillionQuestion(krillionRoundNumRef.current, Math.random);
                 const selfKey = selfIdRef.current || 'local_self';
+                const turnSec = Math.max(
+                  5,
+                  Math.min(20, Math.round(activeSettings.krillionTurnSec ?? KRILLION_TURN_DURATION_SEC))
+                );
+                const startHearts = Math.max(
+                  1,
+                  Math.min(5, Math.round(activeSettings.krillionHearts ?? KRILLION_ROUND_HEARTS))
+                );
                 const nextKr: KrillionSyncState = {
                   active: true,
                   roundNumber: krillionRoundNumRef.current,
@@ -2468,16 +2480,17 @@ export default function App() {
                   remainingSec: KRILLION_ROUND_DURATION_SEC,
                   totalSec: KRILLION_ROUND_DURATION_SEC,
                   turnPlayerId: selfKey,
-                  turnRemainingSec: KRILLION_TURN_DURATION_SEC,
-                  turnTotalSec: KRILLION_TURN_DURATION_SEC,
+                  turnRemainingSec: turnSec,
+                  turnTotalSec: turnSec,
                   turnIndex: 0,
+                  maxHearts: startHearts,
                   usedAnswers: [],
                   scores: [
                     {
                       id: selfKey,
                       name: playerNameRef.current || 'YOU',
                       score: 0,
-                      heartsLeft: KRILLION_ROUND_HEARTS,
+                      heartsLeft: startHearts,
                       answerCount: 0,
                     },
                     ...(krillionTestBotRef.current
@@ -2486,7 +2499,7 @@ export default function App() {
                             id: 'krillion_bot_1',
                             name: 'TAKU_SHRIMP',
                             score: 0,
-                            heartsLeft: KRILLION_ROUND_HEARTS,
+                            heartsLeft: startHearts,
                             answerCount: 0,
                             isBot: true,
                           },

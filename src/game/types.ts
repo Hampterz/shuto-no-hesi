@@ -194,6 +194,8 @@ export interface RoomSettings {
   heartsEnabled?: boolean;
   maxHearts?: number; // 1..10 hearts on normal runs only
   krillionEnabled?: boolean;
+  krillionTurnSec?: number; // 5..20s per turn in Krillion Puffer Party (default 10s)
+  krillionHearts?: number; // 1..5 hearts per Krillion round (default 3)
   pvpCaughtMode?: PvpCaughtMode;
   aiCopHeatMode?: AiCopHeatMode;
   trafficSeed: number;
@@ -225,6 +227,8 @@ export const DEFAULT_ROOM_SETTINGS: RoomSettings = {
   heartsEnabled: false,
   maxHearts: 3,
   krillionEnabled: false,
+  krillionTurnSec: 10,
+  krillionHearts: 3,
   pvpCaughtMode: 'turn_cop',
   aiCopHeatMode: 'escalating',
   trafficSeed: 1337,
@@ -1097,6 +1101,7 @@ export interface KrillionSyncState {
   turnRemainingSec: number;
   turnTotalSec: number;
   turnIndex: number;
+  maxHearts?: number;
   remainingSec: number;
   totalSec: number;
   usedAnswers: string[];
